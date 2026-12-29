@@ -420,7 +420,6 @@ class WinUsbTransport{
   constructor(dev){this.dev=dev}
   async connect(){if(!navigator.usb)throw Error("Este navegador no tiene WebUSB (usa Edge o Chrome)");
     this.dev=this.dev||await navigator.usb.requestDevice({filters:[{vendorId:0x0451,productId:0xE008}]});
-    if(this.dev.productName!=="OSU!CE")throw Error("La calculadora está en TI-OS. Abre OSU!CE, reconecta el cable y vuelve a intentarlo");
     await this.dev.open();if(!this.dev.configuration)await this.dev.selectConfiguration(1);await this.dev.claimInterface(0);this.closed=false;this.loop()}
   async loop(){let buf="";const d=new TextDecoder();
     try{while(!this.closed){const r=await this.dev.transferIn(1,64);if(r.status!=="ok")throw Error(r.status);
@@ -431,13 +430,13 @@ class WinUsbTransport{
   onMessage(f){this.cb=f}}
 
 /* SyncManager: órdenes en serie para que PLAY espere a MAP_SELECTED */
-let tr=null,queue=Promise.resolve(),lastSeek=0,ready=false;
+let heard=0,tr=null,queue=Promise.resolve(),lastSeek=0,ready=false;
 const log=t=>$("log").textContent=(t+"\n"+$("log").textContent).slice(0,3000);
 const status=t=>$("conn").textContent=t;
 function lost(why){status(why);tr=null;if(cfg.ondisc==="stop")au.pause();au.playbackRate=1}
 const receive=line=>queue=queue.then(()=>handle(line.trim())).catch(e=>log("Error: "+e.message));
 async function handle(line){
-  log("Calc → "+line);const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
+  log("Calc → "+line);if(line==="HELLO")heard++;const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
   const seek=()=>{au.currentTime=Math.min(Math.max(t,0)/1000,au.duration||0)};
   if(rest.length)return log("Mensaje inválido");
   if(c==="HELLO"){status("Calculadora conectada");tr?.send("READY")}
@@ -454,7 +453,12 @@ async function handle(line){
   else{const d=au.currentTime*1000-t,k=correction(d);
     au.playbackRate=k.rate;if(k.seek&&Date.now()-lastSeek>1000){seek();lastSeek=Date.now()}
     $("sync").textContent=`Desfase: ${Math.round(d)} ms`;log(`desfase ${Math.round(d)} ms`)}}
-async function connect(t){try{await tr?.disconnect();t.onMessage(receive);await t.connect();tr=t;if(t instanceof WinUsbTransport)await t.send("?");status(t instanceof SimTransport?"Simulador activo":"USB abierto, esperando HELLO")}catch(e){status("Sin conexión");say(e.message)}}
+async function connect(t){try{await tr?.disconnect();t.onMessage(receive);await t.connect();tr=t;status(t instanceof SimTransport?"Simulador activo":"USB abierto, esperando a OSU!CE");if(t instanceof WinUsbTransport)hello(t)}catch(e){status("Sin conexión");say(e.message)}}
+
+/* Pide HELLO; si nadie contesta, suelta el USB y explica qué se ha visto */
+function hello(t){const before=heard;t.send("?").catch(e=>log("Error al enviar: "+e.message));
+  setTimeout(async()=>{if(tr!==t||heard!==before)return;const d=t.dev,info=`"${d.productName||"sin nombre"}", versión ${d.deviceVersionMajor}.${d.deviceVersionMinor}.${d.deviceVersionSubminor}`;
+    lost("Sin conexión");await t.disconnect().catch(()=>{});say(`El USB se abrió (${info}), pero OSU!CE no contesta. Abre OSU!CE, desconecta el cable y vuelve a conectarlo`)},4000)}
 
 /* UIController */
 let cfg={offset:0,ondisc:"stop",vol:.8};
@@ -486,7 +490,7 @@ for(const[id,k]of[["vol","vol"],["offset","offset"],["ondisc","ondisc"]])$(id).o
 $("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>connect(new WinUsbTransport);
 $("disc").onclick=()=>(async()=>{const old=tr;lost("Sin conexión");await old?.disconnect()})().catch(e=>say(e.message));$("send").onclick=()=>receive($("cmd").value);
 /* Reconexión automática a una calculadora ya autorizada */
-navigator.usb?.addEventListener("connect",e=>{if(!tr&&e.device.productName==="OSU!CE")connect(new WinUsbTransport(e.device))});
+navigator.usb?.addEventListener("connect",e=>{if(!tr&&e.device.vendorId===0x0451&&e.device.productId===0xE008)connect(new WinUsbTransport(e.device))});
 const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
   cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
 </script></body></html>
