@@ -409,7 +409,7 @@ async function load(m){
   const a=m.audio&&await get("audio",m.audio);
   if(!a){say("Audio no encontrado");return false}
   au.src=url=URL.createObjectURL(a.blob);
-  return new Promise(ok=>{au.onloadedmetadata=()=>{$("seek").max=au.duration;m.duration=au.duration;put("maps",m);ok(true)};au.onerror=()=>{say("El navegador no puede decodificar "+a.name);ok(false)}})}
+  return new Promise(ok=>{au.onloadedmetadata=()=>{$("seek").max=au.duration;m.duration=au.duration;put("maps",m);ok(true)};au.onerror=()=>{unload();say("El navegador no puede decodificar "+a.name);ok(false)}})}
 const play=()=>au.src?au.play().catch(()=>say("Pulsa «Activar audio» y reintenta")):say("Elige una canción");
 const stop=()=>{au.pause();au.currentTime=0;au.playbackRate=1};
 au.ontimeupdate=()=>{$("seek").value=au.currentTime;$("time").textContent=clock(au.currentTime)+" / "+clock(au.duration)};
@@ -430,22 +430,34 @@ class WinUsbTransport{
   onMessage(f){this.cb=f}}
 
 /* SyncManager: órdenes en serie para que PLAY espere a MAP_SELECTED */
-let heard=0,tr=null,queue=Promise.resolve(),lastSeek=0,ready=false;
+/* want: mapa que debe quedar elegido en la calculadora; calcMap: el que ella anuncia */
+let heard=0,tr=null,queue=Promise.resolve(),lastSeek=0,want="",calcMap="";
+const send=t=>Promise.resolve(tr?.send(t)).catch(e=>say("No se pudo enviar a la calculadora: "+e.message));
+/* El audio cargado es el del mapa de la calculadora */
+const synced=()=>!!(calcMap&&sel?.appvar===calcMap&&au.src);
+function choose(){if(!sel?.appvar){want="";return say("Este mapa no tiene AppVar: no se puede elegir en la calculadora")}
+  want=sel.appvar;if(!tr)return say(want+" listo. Se enviará al conectar la calculadora");
+  say(want+" enviado; falta que la calculadora lo confirme (lo hace en su menú de canciones)");send("SELECT "+want+";")}
+const listen=m=>queue=queue.then(async()=>{if(await load(m)){tab("play");play();choose()}}).catch(e=>say("Error: "+e.message));
 const log=t=>$("log").textContent=(t+"\n"+$("log").textContent).slice(0,3000);
 const status=t=>$("conn").textContent=t;
-function lost(why){status(why);tr=null;if(cfg.ondisc==="stop")au.pause();au.playbackRate=1}
+function lost(why){status(why);tr=null;calcMap="";if(cfg.ondisc==="stop")au.pause();au.playbackRate=1}
 const receive=line=>queue=queue.then(()=>handle(line.trim())).catch(e=>log("Error: "+e.message));
 async function handle(line){
   log("Calc → "+line);if(line==="HELLO")heard++;const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
   const seek=()=>{au.currentTime=Math.min(Math.max(t,0)/1000,au.duration||0)};
   if(rest.length)return log("Mensaje inválido");
-  if(c==="HELLO"){status("Calculadora conectada");tr?.send("READY")}
-  else if(c==="MAP_SELECTED"){ready=false;unload();$("now").textContent=$("sync").textContent="Mapa recibido: "+arg;const m=(await all("maps")).find(m=>m.appvar===arg);
-    if(!m){say("Audio no encontrado: "+arg);tr?.send("ERROR NO_AUDIO")}else{ready=await load(m);tr?.send(ready?"READY":"ERROR NO_AUDIO")}}
-  else if(c==="STOP"){stop()}
-  else if(c==="DISCONNECT"){ready=false;status("OSU!CE cerrado");if(cfg.ondisc==="stop")stop()}
+  if(c==="HELLO"){status("Calculadora conectada");send("READY");if(want)send("SELECT "+want+";")}
+  else if(c==="MAP_SELECTED"){calcMap=want=arg;$("sync").textContent="Mapa en la calculadora: "+arg;
+    if(synced()){say("La calculadora tiene elegido "+arg);return send("READY")}
+    unload();$("now").textContent="Mapa recibido: "+arg;const m=(await all("maps")).find(m=>m.appvar===arg);
+    if(!m){say("Audio no encontrado: "+arg);send("ERROR NO_AUDIO")}
+    else if(await load(m)){say("La calculadora tiene elegido "+arg);send("READY")}else send("ERROR NO_AUDIO")}
+  else if(c==="NO_MAP")say(`La calculadora no tiene ${arg}. Descarga ${arg}.8xv desde Biblioteca, envíalo y vuelve a abrir OSU!CE`);
+  else if(c==="STOP"){if(synced())stop()}
+  else if(c==="DISCONNECT"){calcMap="";status("OSU!CE cerrado");if(cfg.ondisc==="stop")stop()}
   else if(!["PLAY","RESUME","SEEK","TIME","PAUSE"].includes(c)||!hasT)log("Mensaje inválido");
-  else if(!ready)log("No hay mapa preparado");
+  else if(!synced()){log("No hay mapa preparado");if(c==="PLAY")say("La calculadora está jugando "+(calcMap||"un mapa sin anunciar")+", pero su audio no está cargado aquí")}
   else if(c==="SEEK")seek();
   else if(c==="PAUSE"){au.pause();au.playbackRate=1;seek()}
   else if(c!=="TIME"){seek();au.playbackRate=1;await play()}
@@ -470,8 +482,8 @@ async function render(){
     const o=converted(m);
     if(o&&m.appvar){const{rating,seconds}=stats(o);add("div",`*${(rating/10).toFixed(1)}, ${clock(seconds)}, ${o.objs.length} objetos, OD ${o.od}, AR ${o.ar}`).className="m";add("button","Descargar "+m.appvar+".8xv",()=>download8xv(m))}
     else if(!m.osu)add("div","Vuelve a importar el .osz para poder descargar el .8xv").className="m";
-    add("button","Escuchar",async()=>{ready=false;if(await load(m)){tab("play");play()}});
-    const remove=async set=>{if(!confirm(set?"¿Eliminar el set completo?":"¿Eliminar esta dificultad?"))return;for(const x of await all("maps"))if(set?x.set===m.set:x.id===m.id){if(sel?.id===x.id){unload();sel=null}await del("maps",x.id)}await cleanAudio();await refresh()};
+    add("button","Escuchar",()=>listen(m));
+    const remove=async set=>{if(!confirm(set?"¿Eliminar el set completo?":"¿Eliminar esta dificultad?"))return;for(const x of await all("maps"))if(set?x.set===m.set:x.id===m.id){if(sel?.id===x.id){unload();sel=null}if(want&&want===x.appvar)want="";await del("maps",x.id)}await cleanAudio();await refresh()};
     add("button","Eliminar",()=>remove(false));add("button","Eliminar set",()=>remove(true));return li}));
   if(!maps.length)$("list").textContent="No hay mapas. Importa un .osz."}
 const tab=id=>{document.querySelectorAll("section,nav button").forEach(e=>e.classList.toggle("on",e.id===id||e.dataset.t===id))};
