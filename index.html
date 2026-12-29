@@ -416,14 +416,17 @@ au.ontimeupdate=()=>{$("seek").value=au.currentTime;$("time").textContent=clock(
 
 /* TransportInterface: connect, disconnect, send, onMessage */
 class SimTransport{async connect(){}async disconnect(){}send(t){log("PC → "+t)}onMessage(f){this.cb=f}}
-class SerialTransport{
-  async connect(){if(!navigator.serial)throw Error("Este navegador no tiene Web Serial");this.port=await navigator.serial.requestPort();await this.port.open({baudRate:115200});this.closed=false;this.loop()}
+class WinUsbTransport{
+  constructor(dev){this.dev=dev}
+  async connect(){if(!navigator.usb)throw Error("Este navegador no tiene WebUSB (usa Edge o Chrome)");
+    this.dev=this.dev||await navigator.usb.requestDevice({filters:[{vendorId:0x1209,productId:1}]});
+    await this.dev.open();if(!this.dev.configuration)await this.dev.selectConfiguration(1);await this.dev.claimInterface(0);this.closed=false;this.loop()}
   async loop(){let buf="";const d=new TextDecoder();
-    try{this.reader=this.port.readable.getReader();for(;;){const{value,done}=await this.reader.read();if(done)break;buf+=d.decode(value,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{x=x.trim();if(x.endsWith(";"))this.cb(x.slice(0,-1))})}}
-    catch(e){log("Error serie: "+e.message)}finally{this.reader?.releaseLock()}
-    if(!this.closed){await this.port.close().catch(()=>{});lost("Conexión perdida")}}
-  async send(t){const w=this.port.writable.getWriter();try{await w.write(new TextEncoder().encode(t+"\n"))}finally{w.releaseLock()}}
-  async disconnect(){this.closed=true;await this.reader?.cancel();await new Promise(r=>setTimeout(r,50));await this.port.close()}
+    try{while(!this.closed){const r=await this.dev.transferIn(1,64);if(r.status!=="ok")throw Error(r.status);
+      buf+=d.decode(r.data,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{if(x.endsWith(";"))this.cb(x.slice(0,-1))})}}
+    catch(e){if(!this.closed){log("Error USB: "+e.message);await this.dev.close().catch(()=>{});lost("Conexión perdida")}}}
+  async send(t){await this.dev.transferOut(2,new TextEncoder().encode(t+"\n"))}
+  async disconnect(){this.closed=true;await this.dev.close()}
   onMessage(f){this.cb=f}}
 
 /* SyncManager: órdenes en serie para que PLAY espere a MAP_SELECTED */
@@ -450,7 +453,7 @@ async function handle(line){
   else{const d=au.currentTime*1000-t,k=correction(d);
     au.playbackRate=k.rate;if(k.seek&&Date.now()-lastSeek>1000){seek();lastSeek=Date.now()}
     $("sync").textContent=`Desfase: ${Math.round(d)} ms`;log(`desfase ${Math.round(d)} ms`)}}
-async function connect(t){try{await tr?.disconnect();t.onMessage(receive);await t.connect();tr=t;if(t instanceof SerialTransport)await t.send("?");status(t instanceof SimTransport?"Simulador activo":"Puerto abierto, esperando HELLO")}catch(e){status("Sin conexión");say(e.message)}}
+async function connect(t){try{await tr?.disconnect();t.onMessage(receive);await t.connect();tr=t;if(t instanceof WinUsbTransport)await t.send("?");status(t instanceof SimTransport?"Simulador activo":"USB abierto, esperando HELLO")}catch(e){status("Sin conexión");say(e.message)}}
 
 /* UIController */
 let cfg={offset:0,ondisc:"stop",vol:.8};
@@ -479,11 +482,10 @@ $("q").oninput=render;$("clean").onclick=async()=>{await cleanAudio();say("Audio
 $("bplay").onclick=()=>{au.currentTime=0;play()};$("bpause").onclick=()=>au.pause();$("bres").onclick=play;$("bstop").onclick=stop;
 $("seek").oninput=e=>au.currentTime=+e.target.value;
 for(const[id,k]of[["vol","vol"],["offset","offset"],["ondisc","ondisc"]])$(id).oninput=e=>{cfg[k]=k==="ondisc"?e.target.value:+e.target.value;au.volume=cfg.vol;put("cfg",{id:1,...cfg})};
-$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>connect(new SerialTransport);
+$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>connect(new WinUsbTransport);
 $("disc").onclick=()=>(async()=>{const old=tr;lost("Sin conexión");await old?.disconnect()})().catch(e=>say(e.message));$("send").onclick=()=>receive($("cmd").value);
-/* Reconexión automática a un puerto ya autorizado */
-navigator.serial?.addEventListener("connect",e=>{if(!tr)setTimeout(()=>{const t=new SerialTransport,port=e.target;
-  t.connect=async()=>{t.port=port;await port.open({baudRate:115200});t.closed=false;t.loop()};connect(t)},500)});
+/* Reconexión automática a una calculadora ya autorizada */
+navigator.usb?.addEventListener("connect",e=>{if(!tr&&e.device.vendorId===0x1209&&e.device.productId===1)connect(new WinUsbTransport(e.device))});
 const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
   cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
 </script></body></html>
