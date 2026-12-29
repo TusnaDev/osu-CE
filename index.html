@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OSU!CE Conversor y música</title>
+<style>
+body{margin:0;background:#12121c;color:#f4f2f8;font:15px/1.45 "Segoe UI",sans-serif}
+header,main{max-width:860px;margin:auto;padding:12px 16px}header{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+h1{font-size:20px;margin:0;flex:1}h2{font-size:16px;color:#d985ae}
+button,input,select{font:inherit;color:inherit;background:#25233a;border:1px solid #4a4468;border-radius:6px;padding:6px 10px}
+button{cursor:pointer}button.on{background:#7d4f8f}section{display:none}section.on{display:block}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}.m{color:#a7a3b8;font-size:13px}
+li{list-style:none;border-bottom:1px solid #2c2a40;padding:8px 0}ul{padding:0}
+#seek{width:100%}pre{background:#0c0c14;padding:8px;max-height:200px;overflow:auto;white-space:pre-wrap}
+</style></head><body>
+<header><h1>OSU!CE</h1><button id="unlock">Activar audio</button><span id="conn" class="m">Sin conexión</span>
+<nav class="row"><button data-t="lib" class="on">Biblioteca</button><button data-t="play">Reproductor</button><button data-t="calc">Calculadora</button><button data-t="cfg">Ajustes</button></nav></header>
+<main>
+<p id="msg" role="status"></p>
+<section id="lib" class="on">
+<div class="row"><label>Importar o soltar .osz, .osu o .8xv <input type="file" id="files" multiple accept=".osz,.osu,.8xv"></label></div>
+<div class="row"><input id="q" placeholder="Título, artista o dificultad"><button id="clean">Limpiar audios sin uso</button></div>
+<ul id="list"></ul></section>
+<section id="play"><h2 id="now">Ninguna canción</h2><input type="range" id="seek" min="0" value="0" step="0.01" aria-label="Posición">
+<div class="row"><span id="time">0:00 / 0:00</span><button id="bplay">Reproducir</button><button id="bpause">Pausar</button><button id="bres">Continuar</button><button id="bstop">Detener</button><label>Volumen <input type="range" id="vol" min="0" max="1" step="0.05"></label></div></section>
+<section id="calc"><div class="row"><button id="sim">Usar simulador</button><button id="usb">Conectar calculadora (sin probar en hardware)</button><button id="disc">Desconectar</button></div>
+<div class="row"><input id="cmd" placeholder="MAP_SELECTED NOMBRE"><button id="send">Simular mensaje</button></div>
+<p id="sync" class="m">Desfase: sin datos</p><pre id="log"></pre></section>
+<section id="cfg"><div class="row"><label>Offset de audio (ms) <input type="number" id="offset" step="5"></label></div>
+<div class="row"><label>Al desconectar <select id="ondisc"><option value="stop">Detener música</option><option value="keep">Dejar sonar</option></select></label></div></section>
+</main>
+<script>
+"use strict";
+/* ZipReader: tamaños tomados del directorio central (admite data descriptors) */
+const CRC=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xEDB88320^(n>>>1):n>>>1;return n>>>0});
+const crc32=b=>{let c=~0;for(const x of b)c=CRC[(c^x)&255]^(c>>>8);return~c>>>0};
+async function readZip(buf){
+  const v=new DataView(buf),u=new Uint8Array(buf);let e=buf.byteLength-22;
+  while(e>=0&&v.getUint32(e,true)!==0x06054b50)e--;
+  if(e<0)throw Error("ZIP dañado o incompleto");
+  const n=v.getUint16(e+10,true),out=new Map();let p=v.getUint32(e+16,true);
+  if(n===65535||p===0xffffffff)throw Error("ZIP64 no admitido");
+  for(let i=0;i<n;i++){
+    if(v.getUint32(p,true)!==0x02014b50)throw Error("Directorio central dañado");
+    const flags=v.getUint16(p+8,true),method=v.getUint16(p+10,true),crc=v.getUint32(p+16,true),size=v.getUint32(p+20,true),
+      nl=v.getUint16(p+28,true),xl=v.getUint16(p+30,true),cl=v.getUint16(p+32,true),off=v.getUint32(p+42,true),
+      name=new TextDecoder().decode(u.subarray(p+46,p+46+nl));
+    out.set(norm(name),{name,async data(){
+      if(flags&1)throw Error("Entrada cifrada: "+name);
+      const s=off+30+v.getUint16(off+26,true)+v.getUint16(off+28,true);let d=u.slice(s,s+size);
+      if(method===8)d=new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+      else if(method!==0)throw Error("Compresión no admitida: "+name);
+      if(crc32(d)!==crc)throw Error("Archivo dañado: "+name);
+      return d}});
+    p+=46+nl+xl+cl}
+  return out}
+const norm=s=>s.replace(/\\/g,"/").replace(/^(\.?\/)+/,"").normalize("NFC").toLowerCase();
+
+/* OsuMetadataParser */
+function parseOsu(text){
+  let sec="";const k={},m={objects:0};
+  for(const raw of text.replace(/^\uFEFF/,"").split(/\r?\n/)){
+    const l=raw.trim();if(!l||l.startsWith("//"))continue;
+    if(l[0]==="["){sec=l;continue}
+    if(sec==="[HitObjects]")m.objects++;
+    else if(/^\[(General|Metadata|Difficulty|Colours)\]$/.test(sec)){const i=l.indexOf(":");if(i>0)k[l.slice(0,i).trim()]=l.slice(i+1).trim()}}
+  return Object.assign(m,{title:k.Title||"",artist:k.Artist||"",version:k.Version||"",audioName:k.AudioFilename||"",leadIn:+k.AudioLeadIn||0,mode:+(k.Mode||0)})}
+
+/* Conversor V8.3: código de conversor.html sin cambios */
+const SEG=20, MAX=65000;
+const HEADER_V1=50, HEADER_V2=67;
+const COMBO_COLOR_MAX=8;
+const COMBO_DEFAULTS={1:[255,192,0],2:[0,202,0],3:[18,124,255],4:[242,24,57]};
+
+const lerp=(a,b,t)=>[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t];
+function bezier(p,t){while(p.length>1)p=p.slice(1).map((q,i)=>lerp(p[i],q,t));return p[0];}
+function curve(type,p){
+  if(type==='L'||p.length<2)return p;
+  if(type==='P'&&p.length===3){
+    const[[ax,ay],[bx,by],[cx,cy]]=p,d=2*(ax*(by-cy)+bx*(cy-ay)+cx*(ay-by));
+    if(Math.abs(d)>1e-3){
+      const A=ax*ax+ay*ay,B=bx*bx+by*by,C=cx*cx+cy*cy,
+        x=(A*(by-cy)+B*(cy-ay)+C*(ay-by))/d,y=(A*(cx-bx)+B*(ax-cx)+C*(bx-ax))/d,
+        r=Math.hypot(ax-x,ay-y),a=Math.atan2(ay-y,ax-x),T=2*Math.PI,
+        dir=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax)>0?1:-1;
+      let sweep=((Math.atan2(cy-y,cx-x)-a)*dir%T+T)%T;
+      return Array.from({length:101},(_,i)=>[x+r*Math.cos(a+dir*sweep*i/100),y+r*Math.sin(a+dir*sweep*i/100)]);
+    }
+  }
+  const out=[];
+  if(type==='C'){
+    for(let i=0;i<p.length-1;i++){
+      const a=p[i-1]||p[i],b=p[i],c=p[i+1],d=p[i+2]||lerp(b,c,2);
+      for(let j=0;j<=50;j++){const t=j/50;out.push([0,1].map(k=>.5*(2*b[k]+(c[k]-a[k])*t+(2*a[k]-5*b[k]+4*c[k]-d[k])*t*t+(3*b[k]-a[k]-3*c[k]+d[k])*t*t*t)));}
+    }
+    return out;
+  }
+  let part=[p[0]];
+  for(let i=1;i<=p.length;i++){
+    const q=p[i];
+    if(!q||(q[0]===p[i-1][0]&&q[1]===p[i-1][1])){
+      if(part.length>1)for(let j=0;j<=100;j++)out.push(bezier(part,j/100));
+      part=q?[q]:[];
+    }else part.push(q);
+  }
+  return out.length?out:p;
+}
+function resample(path,len){
+  const res=[];let i=1,done=0;
+  for(let s=0;s<=SEG;s++){
+    const want=len*s/SEG;let d;
+    while(i<path.length-1&&done+(d=Math.hypot(path[i][0]-path[i-1][0],path[i][1]-path[i-1][1]))<want){done+=d;i++;}
+    const a=path[i-1],b=path[i]||a;d=Math.hypot(b[0]-a[0],b[1]-a[1]);
+    res.push(d?lerp(a,b,(want-done)/d):a);
+  }
+  return res;
+}
+function parseColors(kv){
+  const raw={};
+  for(let i=1;i<=COMBO_COLOR_MAX;i++){
+    const s=kv['Combo'+i];
+    if(!s)continue;
+    const parts=s.split(',').map(x=>parseInt(x,10));
+    if(parts.length===3&&parts.every(n=>isFinite(n)&&n>=0&&n<=255))
+      raw[i]=parts;
+  }
+  let count=0;
+  for(let i=1;i<=COMBO_COLOR_MAX;i++){if(!raw[i])break;count=i;}
+  if(count<2){
+    for(const k of Object.keys(COMBO_DEFAULTS))
+      raw[k]=COMBO_DEFAULTS[k].slice();
+    count=4;
+  }
+  const colors=[];
+  for(let i=2;i<=count;i++)colors.push(raw[i].slice());
+  colors.push(raw[1].slice());
+  return {count, colors};
+}
+
+function parse(text){
+  const ver=+(text.match(/file format v(\d+)/)?.[1]||14);
+  const sec={};let cur='';
+  for(let l of text.split(/\r?\n/)){
+    l=l.trim();
+    if(!l||l.startsWith('//'))continue;
+    const m=l.match(/^\[(.+)\]$/);
+    if(m)sec[cur=m[1]]=[];
+    else if(cur)sec[cur].push(l);
+  }
+  const kv={};
+  for(const n of ['General','Metadata','Difficulty','Colours']){
+    for(const l of sec[n]||[]){
+      const i=l.indexOf(':');
+      if(i<0)continue;
+      kv[l.slice(0,i).trim()]=l.slice(i+1).trim();
+    }
+  }
+  if(+(kv.Mode||0)!==0)return null;
+  const od=+(kv.OverallDifficulty||5),ar=+(kv.ApproachRate||od),cs=+(kv.CircleSize||5),
+    sm=+(kv.SliderMultiplier||1.4),rate=+(kv.SliderTickRate||1);
+  if(!isFinite(od)||!isFinite(ar)||!isFinite(cs)||!isFinite(sm)||!isFinite(rate))return null;
+  if(sm<=0||rate<=0)return null;
+  const odC=Math.max(0,Math.min(10,od));
+  const arC=Math.max(0,Math.min(10,ar));
+  const csC=Math.max(0,Math.min(10,cs));
+
+  const {count:colorCount,colors}=parseColors(kv);
+
+  const tp=(sec.TimingPoints||[]).map(l=>{
+    const a=l.split(',').map(Number);
+    if(a.length<2||!isFinite(a[0])||!isFinite(a[1]))return null;
+    return{t:a[0],b:a[1],red:a.length<7?a[1]>0:a[6]===1};
+  }).filter(x=>x).sort((a,b)=>a.t-b.t||b.red-a.red);
+
+  const at=t=>{
+    let beat=500, sv=1;
+    for(const x of tp){
+      if(x.t>t+1)break;
+      if(x.red){ if(x.b>0) beat=x.b; sv=1; }
+      else if(x.b<0) sv=Math.min(10,Math.max(.1,-100/x.b));
+    }
+    return{beat,sv};
+  };
+  const X=x=>{const v=Math.round(32+x/2);return isFinite(v)?Math.max(0,Math.min(65535,v)):0;};
+  const Y=y=>{const v=Math.round(40+y/2);return isFinite(v)?Math.max(0,Math.min(65535,v)):0;};
+
+  const raw=[];
+  for(const l of sec.HitObjects||[]){
+    const a=l.split(',');
+    if(a.length<5)continue;
+    const x=+a[0],y=+a[1],time=+a[2],type=+a[3];
+    if(!isFinite(x)||!isFinite(y)||!isFinite(time)||!isFinite(type))continue;
+    const tRaw=Math.round(time);
+    if(tRaw<0||tRaw>0xFFFFFFFF)continue;
+    const t=tRaw;
+    const nc=(type&4)!==0, off=(type&0x70)>>4;
+
+    if(type&8){
+      if(a.length<6)continue;
+      const end=+a[5];
+      if(!isFinite(end)||end<0||end>0xFFFFFFFF)continue;
+      const dur=Math.round(end-time);
+      if(dur<1||dur>0xFFFFFFFF)continue;
+      if(t+dur>0xFFFFFFFF)continue;
+      raw.push({type:3,time:t,x:160,y:120,dur,newCombo:nc,offset:off,isSpinner:true});
+    }else if(type&2){
+      if(a.length<8)continue;
+      if(!a[5])continue;
+      const parts=a[5].split('|');
+      const ct=parts[0];
+      const rawPts=parts.slice(1).map(s=>{
+        const kv=s.split(':');
+        if(kv.length!==2)return null;
+        const px=+kv[0],py=+kv[1];
+        if(!isFinite(px)||!isFinite(py))return null;
+        return [px,py];
+      });
+      if(rawPts.some(p=>p===null))continue;
+      const pts=[[x,y],...rawPts];
+      const slides=+a[6],len=+a[7];
+      if(!isFinite(slides)||!isFinite(len)||slides<1||len<1)continue;
+      const slidesInt=Math.min(100,Math.max(1,Math.round(slides)));
+      const {beat,sv}=at(t);
+      const spanRaw=Math.round(len/(sm*100*sv)*beat);
+      if(!isFinite(spanRaw)||spanRaw<1)continue;
+      const span=Math.min(65535,spanRaw);
+      let tick=Math.min(65535,Math.round(beat/rate/(ver<8?sv:1)));
+      if(!isFinite(tick))tick=0;
+      const n=span>10&&tick>0?Math.floor((span-11)/tick):0;
+      if(n===0||slidesInt*(n+1)>250)tick=0;
+      if(t+(span*slidesInt)>0xFFFFFFFF)continue;
+      const curvePts=curve(ct,pts);
+      if(!curvePts||curvePts.length<2)continue;
+      const resampled=resample(curvePts,len);
+      if(resampled.length!==21)continue;
+      const scaled=resampled.map(p=>[X(p[0]),Y(p[1])]);
+      if(!scaled.every(p=>isFinite(p[0])&&isFinite(p[1])))continue;
+      raw.push({type:1,time:t,x:X(x),y:Y(y),span,slides:slidesInt,tick,pts:scaled,newCombo:nc,offset:off,isSpinner:false});
+    }else if(type&1){
+      raw.push({type:0,time:t,x:X(x),y:Y(y),newCombo:nc,offset:off,isSpinner:false});
+    }
+  }
+  raw.sort((a,b)=>a.time-b.time);
+
+  /* Combo numbering per osu!stable */
+  let colorIndex=-1, comboIndex=0, lastWasSpinner=false;
+  const objs=[];
+  for(let i=0;i<raw.length;i++){
+    const r=raw[i], isFirst=(i===0);
+    if(isFirst||r.newCombo||lastWasSpinner){
+      if(r.newCombo) colorIndex=(colorIndex+1+r.offset)%colorCount;
+      else colorIndex=(colorIndex+1)%colorCount;
+      comboIndex=1;
+    }else{
+      comboIndex++;
+    }
+    const o={type:r.type,time:r.time,x:r.x,y:r.y,combo:comboIndex,color:colorIndex};
+    if(r.type===3)o.dur=r.dur;
+    if(r.type===1){o.span=r.span;o.slides=r.slides;o.tick=r.tick;o.pts=r.pts;}
+    objs.push(o);
+    lastWasSpinner=r.isSpinner;
+  }
+
+  return{
+    title:kv.Title||'Sin titulo',artist:kv.Artist||'',diff:kv.Version||'?',
+    ar:arC,od:odC,radius:Math.max(6,Math.round((54.4-4.48*csC)/2)),
+    colorCount,colors,objs
+  };
+}
+
+function stats(m){
+  let last=0,win=m.objs[0].time,taps=0,peak=0;
+  for(const o of m.objs){
+    last=Math.max(last,o.time+(o.type===3?o.dur:o.type===1?o.span*o.slides:0));
+    if(o.type===3)continue;
+    if(o.time-win>=5000){win=o.time;taps=0;}
+    peak=Math.max(peak,++taps);
+  }
+  return{
+    rating:Math.min(99,Math.floor(peak*8/5)+Math.floor(Math.round(m.od*10)*2/10)),
+    seconds:Math.floor((last-m.objs[0].time)/1000)
+  };
+}
+
+function appName(m){
+  let h=2166136261;
+  for(const c of [m.artist,m.title,m.diff].join('\n'))h=Math.imul(h^c.codePointAt(0),16777619)>>>0;
+  const prefix=(m.title.toUpperCase().replace(/[^A-Z]/g,'')||'OSU').slice(0,4);
+  return prefix+(h%1679616).toString(36).toUpperCase().padStart(4,'0');
+}
+
+function build(m,name){
+  if(m.objs.length>65535)throw Error('demasiados objetos');
+  if(!(m.colorCount>=2&&m.colorCount<=COMBO_COLOR_MAX))
+    throw Error('colorCount invalido');
+
+  const d=[],u8=v=>d.push(v&255),u16=v=>{u8(v);u8(v>>8);},
+    u32=v=>{u16(v);u16(v>>>16);},
+    str=(s,n)=>{for(let i=0;i<n;i++)u8(i<n-1&&i<s.length?(s.charCodeAt(i)>31&&s.charCodeAt(i)<127?s.charCodeAt(i):63):0);};
+
+  str('OSUM',5);d.pop();
+  u8(2);
+  u8(Math.round(m.ar*10));
+  u8(Math.round(m.od*10));
+  u8(m.radius);
+  u16(m.objs.length);
+  str(m.title,24);
+  str(m.diff,16);
+  u8(m.colorCount);
+  for(let i=0;i<COMBO_COLOR_MAX;i++){
+    if(i<m.colorCount){
+      const[r,g,b]=m.colors[i];
+      const rgb555=((r>>3)<<10)|((g>>3)<<5)|(b>>3);
+      u16(rgb555);
+    }else{
+      u16(0);
+    }
+  }
+
+  for(const o of m.objs){
+    u8(o.type);
+    u32(o.time);
+    u16(o.x);
+    u16(o.y);
+    u16(Math.min(65535,o.combo));
+    u8(Math.min(COMBO_COLOR_MAX-1,Math.max(0,o.color)));
+    if(o.type===3)u32(o.dur);
+    if(o.type===1){
+      u16(o.span);u8(o.slides);u16(o.tick);
+      for(const[x,y]of o.pts){u16(x);u16(y);}
+    }
+  }
+
+  if(d.length>MAX)
+    throw Error('demasiado grande para una AppVar ('+d.length+' bytes)');
+
+  const vl=d.length+2,e=[13,0,vl&255,vl>>8,0x15];
+  for(let i=0;i<8;i++)e.push(name.charCodeAt(i)||0);
+  e.push(0,0x80,vl&255,vl>>8,d.length&255,d.length>>8);
+  for(const b of d)e.push(b);
+
+  const h=[...'**TI83F*\x1a\x0a\x00'].map(c=>c.charCodeAt(0));
+  while(h.length<53)h.push(0);
+  h.push(e.length&255,e.length>>8);
+
+  const sum=e.reduce((a,b)=>a+b,0);
+  return new Uint8Array(h.concat(e,[sum&255,(sum>>8)&255]));
+}
+
+const nameOf=m=>appName({artist:m.artist,title:m.title||"Sin titulo",diff:m.version||"?"});
+/* Asigna nombres sin sobrescribir: devuelve los avisos de colisión */
+async function assignNames(){const maps=await all("maps"),used=new Map(maps.filter(m=>m.appvar).map(m=>[m.appvar,m])),warn=[];
+  for(const m of maps){if(m.appvar||m.mode)continue;const n=nameOf(m),o=used.get(n);
+    if(o){warn.push(`Colisión ${n}: ${m.title} [${m.version}] queda sin asociar (lo usa ${o.title} [${o.version}], ${o.osz})`);continue}
+    m.appvar=n;used.set(n,m);await put("maps",m)}
+  return warn}
+function parse8xv(b){
+  const t=(a,z)=>new TextDecoder().decode(b.subarray(a,z)).split("\0")[0];
+  if(b.length<141||t(0,8)!=="**TI83F*"||t(74,78)!=="OSUM")throw Error("No es un .8xv OSUM");
+  return{appvar:t(60,68),title:t(84,108),version:t(108,124),objects:b[82]|b[83]<<8}}
+const key=(s,n)=>s.slice(0,n).normalize("NFD").toLowerCase().replace(/[^\p{L}\p{N}]/gu,"");
+function matches(x,maps){
+  const c=maps.filter(m=>key(x.title,99)&&key(m.title,99).startsWith(key(x.title,99))&&key(m.version,99).startsWith(key(x.version,99)));
+  const exact=c.filter(m=>m.objects===x.objects);return exact.length?exact:c}
+
+/* SyncManager: <30 ms nada, <250 ms velocidad ±3 %, más: salto */
+function correction(d){return Math.abs(d)<30?{rate:1}:Math.abs(d)<250?{rate:d>0?.97:1.03}:{rate:1,seek:true}}
+
+/* MusicLibrary */
+let db;
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const store=(s,mode="readonly")=>db.transaction(s,mode).objectStore(s);
+const all=s=>req(store(s).getAll()),get=(s,id)=>req(store(s).get(id)),put=(s,o)=>req(store(s,"readwrite").put(o)),del=(s,id)=>req(store(s,"readwrite").delete(id));
+const hash=async b=>[...new Uint8Array(await crypto.subtle.digest("SHA-256",b))].map(x=>x.toString(16).padStart(2,"0")).join("");
+async function importOsz(file){
+  const zip=/\.osu$/i.test(file.name)?new Map([[norm(file.name),{name:file.name,data:async()=>new Uint8Array(await file.arrayBuffer())}]]):await readZip(await file.arrayBuffer()),warn=[],set=await hash(await file.arrayBuffer());let added=0,dup=0;
+  for(const [path,en] of zip){
+    if(!path.endsWith(".osu"))continue;
+    try{
+      const bytes=await en.data(),m=parseOsu(new TextDecoder().decode(bytes));m.id=await hash(bytes);
+      const text=new TextDecoder().decode(bytes),old=await get("maps",m.id);if(old){if(!old.osu)await put("maps",Object.assign(old,{osu:text}));dup++;continue}m.osu=text;
+      const dir=path.slice(0,path.lastIndexOf("/")+1),a=m.audioName&&(zip.get(dir+norm(m.audioName))||zip.get(norm(m.audioName)));
+      if(a){const d=await a.data(),id=await hash(d);
+        if(!await get("audio",id))await put("audio",{id,name:a.name,blob:new Blob([d],{type:{mp3:"audio/mpeg",ogg:"audio/ogg",wav:"audio/wav"}[a.name.split(".").pop().toLowerCase()]||""})});
+        m.audio=id}
+      else warn.push("Audio no encontrado: "+(m.audioName||"(sin AudioFilename)")+" en "+en.name);
+      await put("maps",Object.assign(m,{set,file:en.name,osz:file.name,date:Date.now(),appvar:""}));added++
+    }catch(err){warn.push(err.message)}}
+  return`${file.name}: ${added} nuevas, ${dup} duplicadas. ${warn.join(". ")}`}
+async function link8xv(file){
+  const x=parse8xv(new Uint8Array(await file.arrayBuffer())),maps=await all("maps");if(maps.some(m=>m.appvar===x.appvar&&matches(x,[m]).length))return`${x.appvar}: verificado`;
+  let c=matches(x,maps);
+  if(!c.length)return`${x.appvar}: ninguna dificultad coincide. Importa antes su .osz`;
+  if(c.length>1){const i=+prompt(`${x.appvar} (${x.title} [${x.version}]). Elige número:\n`+c.map((m,i)=>`${i+1}. ${m.artist} - ${m.title} [${m.version}] ${m.osz}`).join("\n"))-1;if(!c[i])return x.appvar+": sin asociar";c=[c[i]]}
+  const m=c[0],other=maps.find(o=>o.appvar===x.appvar&&o.id!==m.id);
+  if(other)return`Colisión: ${x.appvar} ya pertenece a ${other.title} [${other.version}]. No se sobrescribe`;
+  m.appvar=x.appvar;await put("maps",m);return`${x.appvar} → ${m.title} [${m.version}]`}
+async function cleanAudio(){const used=new Set((await all("maps")).map(m=>m.audio));for(const a of await all("audio"))if(!used.has(a.id))await del("audio",a.id)}
+async function refresh(){const w=await assignNames();await render();if(w.length)say(w.join(" | "))}
+
+/* Descarga .8xv a partir del .osu guardado */
+function converted(rec){try{const m=rec.osu&&parse(rec.osu);return m&&m.objs.length?m:null}catch{return null}}
+function download8xv(rec){try{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([build(converted(rec),rec.appvar)]));a.download=rec.appvar+".8xv";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}catch(e){say("No se pudo convertir: "+e.message)}}
+
+/* AudioManager y PlayerController */
+const $=id=>document.getElementById(id),au=new Audio();let url="",sel=null;
+const say=t=>$("msg").textContent=t;
+const clock=s=>isFinite(s)?Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0"):"0:00";
+function unload(){au.pause();au.removeAttribute("src");au.load();if(url)URL.revokeObjectURL(url);url=""}
+async function load(m){
+  unload();sel=m;$("now").textContent=`${m.artist} - ${m.title} [${m.version}]`;
+  const a=m.audio&&await get("audio",m.audio);
+  if(!a){say("Audio no encontrado");return false}
+  au.src=url=URL.createObjectURL(a.blob);
+  return new Promise(ok=>{au.onloadedmetadata=()=>{$("seek").max=au.duration;m.duration=au.duration;put("maps",m);ok(true)};au.onerror=()=>{say("El navegador no puede decodificar "+a.name);ok(false)}})}
+const play=()=>au.src?au.play().catch(()=>say("Pulsa «Activar audio» y reintenta")):say("Elige una canción");
+const stop=()=>{au.pause();au.currentTime=0;au.playbackRate=1};
+au.ontimeupdate=()=>{$("seek").value=au.currentTime;$("time").textContent=clock(au.currentTime)+" / "+clock(au.duration)};
+
+/* TransportInterface: connect, disconnect, send, onMessage */
+class SimTransport{async connect(){}async disconnect(){}send(t){log("PC → "+t)}onMessage(f){this.cb=f}}
+class SerialTransport{
+  async connect(){if(!navigator.serial)throw Error("Este navegador no tiene Web Serial");this.port=await navigator.serial.requestPort();await this.port.open({baudRate:115200});this.closed=false;this.loop()}
+  async loop(){let buf="";const d=new TextDecoder();
+    try{this.reader=this.port.readable.getReader();for(;;){const{value,done}=await this.reader.read();if(done)break;buf+=d.decode(value,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{x=x.trim();if(x.endsWith(";"))this.cb(x.slice(0,-1))})}}
+    catch(e){log("Error serie: "+e.message)}finally{this.reader?.releaseLock()}
+    if(!this.closed){await this.port.close().catch(()=>{});lost("Conexión perdida")}}
+  async send(t){const w=this.port.writable.getWriter();try{await w.write(new TextEncoder().encode(t+"\n"))}finally{w.releaseLock()}}
+  async disconnect(){this.closed=true;await this.reader?.cancel();await new Promise(r=>setTimeout(r,50));await this.port.close()}
+  onMessage(f){this.cb=f}}
+
+/* SyncManager: órdenes en serie para que PLAY espere a MAP_SELECTED */
+let tr=null,queue=Promise.resolve(),lastSeek=0,ready=false;
+const log=t=>$("log").textContent=(t+"\n"+$("log").textContent).slice(0,3000);
+const status=t=>$("conn").textContent=t;
+function lost(why){status(why);tr=null;if(cfg.ondisc==="stop")au.pause();au.playbackRate=1}
+const receive=line=>queue=queue.then(()=>handle(line.trim())).catch(e=>log("Error: "+e.message));
+async function handle(line){
+  log("Calc → "+line);const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
+  const seek=()=>{au.currentTime=Math.min(Math.max(t,0)/1000,au.duration||0)};
+  if(rest.length)return log("Mensaje inválido");
+  if(c==="HELLO"){status("Calculadora conectada");tr?.send("READY")}
+  else if(c==="MAP_SELECTED"){ready=false;unload();$("now").textContent=$("sync").textContent="Mapa recibido: "+arg;const m=(await all("maps")).find(m=>m.appvar===arg);
+    if(!m){say("Audio no encontrado: "+arg);tr?.send("ERROR NO_AUDIO")}else{ready=await load(m);tr?.send(ready?"READY":"ERROR NO_AUDIO")}}
+  else if(c==="STOP"){stop()}
+  else if(c==="DISCONNECT"){ready=false;status("OSU!CE cerrado");if(cfg.ondisc==="stop")stop()}
+  else if(!["PLAY","RESUME","SEEK","TIME","PAUSE"].includes(c)||!hasT)log("Mensaje inválido");
+  else if(!ready)log("No hay mapa preparado");
+  else if(c==="SEEK")seek();
+  else if(c==="PAUSE"){au.pause();au.playbackRate=1;seek()}
+  else if(c!=="TIME"){seek();au.playbackRate=1;await play()}
+  else if(au.paused){if(t/1000<au.duration){seek();await play()}}
+  else{const d=au.currentTime*1000-t,k=correction(d);
+    au.playbackRate=k.rate;if(k.seek&&Date.now()-lastSeek>1000){seek();lastSeek=Date.now()}
+    $("sync").textContent=`Desfase: ${Math.round(d)} ms`;log(`desfase ${Math.round(d)} ms`)}}
+async function connect(t){try{await tr?.disconnect();t.onMessage(receive);await t.connect();tr=t;if(t instanceof SerialTransport)await t.send("?");status(t instanceof SimTransport?"Simulador activo":"Puerto abierto, esperando HELLO")}catch(e){status("Sin conexión");say(e.message)}}
+
+/* UIController */
+let cfg={offset:0,ondisc:"stop",vol:.8};
+async function render(){
+  const q=$("q").value.toLowerCase(),maps=(await all("maps")).filter(m=>`${m.title} ${m.artist} ${m.version}`.toLowerCase().includes(q)).sort((a,b)=>a.title.localeCompare(b.title));
+  $("list").replaceChildren(...maps.map(m=>{
+    const li=document.createElement("li"),add=(tag,text,fn)=>{const e=document.createElement(tag);e.textContent=text;if(fn)e.onclick=fn;li.append(e," ");return e};
+    add("b",`${m.title} [${m.version}]`);add("div",`${m.artist}, AppVar: ${m.appvar||"sin asociar"}, ${m.audio?m.audioName:"audio no encontrado"}${m.duration?", "+clock(m.duration):""}, importado ${new Date(m.date).toLocaleDateString()}`).className="m";
+    const o=converted(m);
+    if(o&&m.appvar){const{rating,seconds}=stats(o);add("div",`*${(rating/10).toFixed(1)}, ${clock(seconds)}, ${o.objs.length} objetos, OD ${o.od}, AR ${o.ar}`).className="m";add("button","Descargar "+m.appvar+".8xv",()=>download8xv(m))}
+    else if(!m.osu)add("div","Vuelve a importar el .osz para poder descargar el .8xv").className="m";
+    add("button","Escuchar",async()=>{ready=false;if(await load(m)){tab("play");play()}});
+    const remove=async set=>{if(!confirm(set?"¿Eliminar el set completo?":"¿Eliminar esta dificultad?"))return;for(const x of await all("maps"))if(set?x.set===m.set:x.id===m.id){if(sel?.id===x.id){unload();sel=null}await del("maps",x.id)}await cleanAudio();await refresh()};
+    add("button","Eliminar",()=>remove(false));add("button","Eliminar set",()=>remove(true));return li}));
+  if(!maps.length)$("list").textContent="No hay mapas. Importa un .osz."}
+const tab=id=>{document.querySelectorAll("section,nav button").forEach(e=>e.classList.toggle("on",e.id===id||e.dataset.t===id))};
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>tab(b.dataset.t));
+ondragover=e=>e.preventDefault();ondrop=e=>{e.preventDefault();importFiles(e.dataTransfer.files)};
+$("files").onchange=async e=>{await importFiles(e.target.files);e.target.value=""};
+async function importFiles(files){await booted;const out=[],fs=[...files].sort((a,b)=>a.name.endsWith(".8xv")-b.name.endsWith(".8xv"));
+  for(const f of fs){say("Importando "+f.name);try{out.push(await(/\.8xv$/i.test(f.name)?link8xv(f):importOsz(f)))}catch(x){out.push(f.name+": "+x.message)}}
+  out.push(...await assignNames());
+  await render();say(out.join(" | "))};
+$("unlock").onclick=async()=>{const s=new Audio("data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQIAAAAAAA==");try{await s.play();await new AudioContext().resume();$("unlock").textContent="Audio activado"}catch(e){say("No se pudo activar el audio")}};
+$("q").oninput=render;$("clean").onclick=async()=>{await cleanAudio();say("Audios sin uso eliminados")};
+$("bplay").onclick=()=>{au.currentTime=0;play()};$("bpause").onclick=()=>au.pause();$("bres").onclick=play;$("bstop").onclick=stop;
+$("seek").oninput=e=>au.currentTime=+e.target.value;
+for(const[id,k]of[["vol","vol"],["offset","offset"],["ondisc","ondisc"]])$(id).oninput=e=>{cfg[k]=k==="ondisc"?e.target.value:+e.target.value;au.volume=cfg.vol;put("cfg",{id:1,...cfg})};
+$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>connect(new SerialTransport);
+$("disc").onclick=()=>(async()=>{const old=tr;lost("Sin conexión");await old?.disconnect()})().catch(e=>say(e.message));$("send").onclick=()=>receive($("cmd").value);
+/* Reconexión automática a un puerto ya autorizado */
+navigator.serial?.addEventListener("connect",e=>{if(!tr)setTimeout(()=>{const t=new SerialTransport,port=e.target;
+  t.connect=async()=>{t.port=port;await port.open({baudRate:115200});t.closed=false;t.loop()};connect(t)},500)});
+const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
+  cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
+</script></body></html>
