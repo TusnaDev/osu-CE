@@ -409,29 +409,33 @@ async function load(m){
   const a=m.audio&&await get("audio",m.audio);
   if(!a){say("Audio no encontrado");return false}
   au.src=url=URL.createObjectURL(a.blob);
-  return new Promise(ok=>{au.onloadedmetadata=()=>{$("seek").max=au.duration;m.duration=au.duration;put("maps",m);ok(true)};au.onerror=()=>{unload();say("El navegador no puede decodificar "+a.name);ok(false)}})}
+  return new Promise(ok=>{setTimeout(()=>ok(false),5000);au.onloadedmetadata=()=>{$("seek").max=au.duration;m.duration=au.duration;put("maps",m);ok(true)};au.onerror=()=>{unload();say("El navegador no puede decodificar "+a.name);ok(false)}})}
 const play=()=>au.src?au.play().catch(()=>say("Pulsa «Activar audio» y reintenta")):say("Elige una canción");
 const stop=()=>{au.pause();au.currentTime=0;au.playbackRate=1};
 au.ontimeupdate=()=>{$("seek").value=au.currentTime;$("time").textContent=clock(au.currentTime)+" / "+clock(au.duration)};
 
 /* TransportInterface: connect, disconnect, send, onMessage */
 class SimTransport{async connect(){}async disconnect(){}send(t){log("PC → "+t)}onMessage(f){this.cb=f}}
-class WinUsbTransport{
-  constructor(dev){this.dev=dev}
-  async connect(){if(!navigator.usb)throw Error("Este navegador no tiene WebUSB (usa Edge o Chrome)");
-    this.dev=this.dev||await navigator.usb.requestDevice({filters:[{vendorId:0x0451,productId:0xE008}]});
-    await this.dev.open();if(!this.dev.configuration)await this.dev.selectConfiguration(1);await this.dev.claimInterface(0);this.closed=false;this.loop()}
+class SerialTransport{
+  constructor(port){this.port=port;this.out=Promise.resolve()}
+  async connect(){if(!navigator.serial)throw Error("Este navegador no tiene Web Serial (usa Edge o Chrome)");
+    this.port=this.port||await navigator.serial.requestPort({filters:[{usbVendorId:0x16C0,usbProductId:0x05E1}]});
+    await this.port.open({baudRate:9600});this.closed=false;this.done=this.loop()}
   async loop(){let buf="";const d=new TextDecoder();
-    try{while(!this.closed){const r=await this.dev.transferIn(1,64);if(r.status!=="ok")throw Error(r.status);
-      buf+=d.decode(r.data,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{if(x.endsWith(";"))this.cb(x.slice(0,-1))})}}
-    catch(e){if(!this.closed){log("Error USB: "+e.message);await this.dev.close().catch(()=>{});lost("Conexión perdida")}}}
-  async send(t){await this.dev.transferOut(2,new TextEncoder().encode(t+"\n"))}
-  async disconnect(){this.closed=true;await this.dev.close()}
+    try{this.reader=this.port.readable.getReader();
+      while(!this.closed){const{value,done}=await this.reader.read();if(done)break;
+        buf+=d.decode(value,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{x=x.trim();if(x.endsWith(";"))this.cb(x.slice(0,-1),this)})}}
+    catch(e){log("Error USB: "+e.message)}
+    finally{this.reader?.releaseLock()}
+    if(!this.closed){this.closed=true;await this.port.close().catch(()=>{});if(tr===this)lost("Conexión perdida")}}
+  send(t){const next=this.out.then(async()=>{const w=this.port.writable.getWriter();try{await w.write(new TextEncoder().encode(t+"\n"))}finally{w.releaseLock()}});
+    this.out=next.catch(()=>{});return next}
+  async disconnect(){if(this.closed)return;this.closed=true;await this.reader?.cancel().catch(()=>{});await this.done;await this.port.close()}
   onMessage(f){this.cb=f}}
 
 /* SyncManager: órdenes en serie para que PLAY espere a MAP_SELECTED */
 /* want: mapa que debe quedar elegido en la calculadora; calcMap: el que ella anuncia */
-let heard=0,tr=null,queue=Promise.resolve(),lastSeek=0,want="",calcMap="";
+let heard=0,greeted=false,token="",tr=null,queue=Promise.resolve(),lastSeek=0,want="",calcMap="";
 const send=t=>Promise.resolve(tr?.send(t)).catch(e=>say("No se pudo enviar a la calculadora: "+e.message));
 /* El audio cargado es el del mapa de la calculadora */
 const synced=()=>!!(calcMap&&sel?.appvar===calcMap&&au.src);
@@ -441,21 +445,23 @@ function choose(){if(!sel?.appvar){want="";return say("Este mapa no tiene AppVar
 const listen=m=>queue=queue.then(async()=>{if(await load(m)){tab("play");play();choose()}}).catch(e=>say("Error: "+e.message));
 const log=t=>$("log").textContent=(t+"\n"+$("log").textContent).slice(0,3000);
 const status=t=>$("conn").textContent=t;
-function lost(why){status(why);tr=null;calcMap="";if(cfg.ondisc==="stop")au.pause();au.playbackRate=1}
-const receive=line=>queue=queue.then(()=>handle(line.trim())).catch(e=>log("Error: "+e.message));
-async function handle(line){
-  log("Calc → "+line);if(line==="HELLO")heard++;const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
+function lost(why){status(why);tr=null;calcMap="";want="";greeted=false;if(cfg.ondisc==="stop")au.pause();au.playbackRate=1}
+/* Se descartan las líneas de un transporte que ya no es el actual */
+const receive=(line,from)=>queue=queue.then(()=>{if(from&&from!==tr)return;return handle(line.trim(),from)}).catch(e=>log("Error: "+e.message));
+async function handle(line,from){
+  log("Calc → "+line);if(from instanceof SerialTransport&&!greeted&&line!=="HELLO "+token)return;if(line.split(" ")[0]==="HELLO"){heard++;greeted=true}const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
   const seek=()=>{au.currentTime=Math.min(Math.max(t,0)/1000,au.duration||0)};
   if(rest.length)return log("Mensaje inválido");
-  if(c==="HELLO"){status("Calculadora conectada");send("READY");if(want)send("SELECT "+want+";")}
-  else if(c==="MAP_SELECTED"){calcMap=want=arg;$("sync").textContent="Mapa en la calculadora: "+arg;
+  if(c==="HELLO"){status("Calculadora conectada");calcMap="";stop();send("READY");if(want)send("SELECT "+want+";")}
+  else if(c==="IDLE"){calcMap="";stop();$("sync").textContent="Sin mapa en la calculadora"}
+  else if(c==="MAP_SELECTED"){calcMap=arg;if(want===arg)want="";$("sync").textContent="Mapa en la calculadora: "+arg;
     if(synced()){say("La calculadora tiene elegido "+arg);return send("READY")}
     unload();$("now").textContent="Mapa recibido: "+arg;const m=(await all("maps")).find(m=>m.appvar===arg);
     if(!m){say("Audio no encontrado: "+arg);send("ERROR NO_AUDIO")}
     else if(await load(m)){say("La calculadora tiene elegido "+arg);send("READY")}else send("ERROR NO_AUDIO")}
-  else if(c==="NO_MAP")say(`La calculadora no tiene ${arg}. Descarga ${arg}.8xv desde Biblioteca, envíalo y vuelve a abrir OSU!CE`);
-  else if(c==="STOP"){if(synced())stop()}
-  else if(c==="DISCONNECT"){calcMap="";status("OSU!CE cerrado");if(cfg.ondisc==="stop")stop()}
+  else if(c==="NO_MAP"){if(want===arg)want="";say(`La calculadora no tiene ${arg}. Descarga ${arg}.8xv desde Biblioteca, envíalo y vuelve a abrir OSU!CE`)}
+  else if(c==="STOP"||c==="FINISHED"){if(synced())stop()}
+  else if(c==="DISCONNECT"){calcMap="";greeted=false;status("OSU!CE cerrado");if(cfg.ondisc==="stop")stop()}
   else if(!["PLAY","RESUME","SEEK","TIME","PAUSE"].includes(c)||!hasT)log("Mensaje inválido");
   else if(!synced()){log("No hay mapa preparado");if(c==="PLAY")say("La calculadora está jugando "+(calcMap||"un mapa sin anunciar")+", pero su audio no está cargado aquí")}
   else if(c==="SEEK")seek();
@@ -465,12 +471,11 @@ async function handle(line){
   else{const d=au.currentTime*1000-t,k=correction(d);
     au.playbackRate=k.rate;if(k.seek&&Date.now()-lastSeek>1000){seek();lastSeek=Date.now()}
     $("sync").textContent=`Desfase: ${Math.round(d)} ms`;log(`desfase ${Math.round(d)} ms`)}}
-async function connect(t){try{await tr?.disconnect();t.onMessage(receive);await t.connect();tr=t;status(t instanceof SimTransport?"Simulador activo":"USB abierto, esperando a OSU!CE");if(t instanceof WinUsbTransport)hello(t)}catch(e){status("Sin conexión");say(e.message)}}
+async function connect(t){try{const old=tr;tr=null;greeted=false;calcMap="";await old?.disconnect();t.onMessage(receive);await t.connect();tr=t;status(t instanceof SimTransport?"Simulador activo":"USB abierto, esperando a OSU!CE");if(t instanceof SerialTransport)hello(t)}catch(e){status("Sin conexión");say(e.message)}}
 
 /* Pide HELLO; si nadie contesta, suelta el USB y explica qué se ha visto */
-function hello(t){const before=heard;t.send("?").catch(e=>log("Error al enviar: "+e.message));
-  setTimeout(async()=>{if(tr!==t||heard!==before)return;const d=t.dev,info=`"${d.productName||"sin nombre"}", versión ${d.deviceVersionMajor}.${d.deviceVersionMinor}.${d.deviceVersionSubminor}`;
-    lost("Sin conexión");await t.disconnect().catch(()=>{});say(`El USB se abrió (${info}), pero OSU!CE no contesta. Abre OSU!CE, desconecta el cable y vuelve a conectarlo`)},4000)}
+function hello(t){const before=heard;token=String(Date.now()%1000000);t.send("?"+token+";").catch(e=>log("Error al enviar: "+e.message));
+  setTimeout(async()=>{if(tr!==t||heard!==before)return;const keep=want;lost("Sin conexión");want=keep;await t.disconnect().catch(()=>{});say("El puerto se abrió, pero OSU!CE no contesta. Comprueba que está abierto y reconecta el cable")},4000)}
 
 /* UIController */
 let cfg={offset:0,ondisc:"stop",vol:.8};
@@ -499,10 +504,10 @@ $("q").oninput=render;$("clean").onclick=async()=>{await cleanAudio();say("Audio
 $("bplay").onclick=()=>{au.currentTime=0;play()};$("bpause").onclick=()=>au.pause();$("bres").onclick=play;$("bstop").onclick=stop;
 $("seek").oninput=e=>au.currentTime=+e.target.value;
 for(const[id,k]of[["vol","vol"],["offset","offset"],["ondisc","ondisc"]])$(id).oninput=e=>{cfg[k]=k==="ondisc"?e.target.value:+e.target.value;au.volume=cfg.vol;put("cfg",{id:1,...cfg})};
-$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>connect(new WinUsbTransport);
+$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>connect(new SerialTransport);
 $("disc").onclick=()=>(async()=>{const old=tr;lost("Sin conexión");await old?.disconnect()})().catch(e=>say(e.message));$("send").onclick=()=>receive($("cmd").value);
 /* Reconexión automática a una calculadora ya autorizada */
-navigator.usb?.addEventListener("connect",e=>{if(!tr&&e.device.vendorId===0x0451&&e.device.productId===0xE008)connect(new WinUsbTransport(e.device))});
+navigator.serial?.addEventListener("connect",e=>{const p=e.target;if(!tr&&p.getInfo().usbVendorId===0x16C0&&p.getInfo().usbProductId===0x05E1)connect(new SerialTransport(p))});
 const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
   cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
 </script></body></html>
