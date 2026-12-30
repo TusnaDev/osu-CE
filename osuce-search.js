@@ -66,7 +66,17 @@
     selectedId = chosen.beatmapId;
     window.OSUCE_SELECTED_BEATMAP = chosen;
     selectedBox.hidden = false;
-    selectedBox.textContent = `Dificultad seleccionada: ${chosen.artist} – ${chosen.title} [${chosen.version}] · ID ${chosen.beatmapId}. La conversión todavía no se inicia desde esta pestaña.`;
+    selectedBox.replaceChildren();
+
+    const selectedLabel = element(
+      "div",
+      "osuce-search-selected-label",
+      `Dificultad seleccionada: ${chosen.artist} – ${chosen.title} [${chosen.version}] · ID ${chosen.beatmapId}`
+    );
+    const convertButton = element("button", "osuce-download-button", "Descargar y convertir a .8xv");
+    convertButton.type = "button";
+    convertButton.addEventListener("click", () => downloadAndConvert(chosen, convertButton));
+    selectedBox.append(selectedLabel, convertButton);
 
     document.querySelectorAll("#osuSearchResults button[data-beatmap-id]").forEach(buttonNode => {
       const isSelected = Number(buttonNode.dataset.beatmapId) === selectedId;
@@ -127,6 +137,171 @@
     return item;
   }
 
+  let downloadBusy = false;
+
+  function readOsuMetadata(text) {
+    const metadata = Object.create(null);
+    let inMetadata = false;
+    for (const rawLine of String(text || "").split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (line.startsWith("[") && line.endsWith("]")) {
+        inMetadata = line === "[Metadata]";
+        continue;
+      }
+      if (!inMetadata) continue;
+      const separator = line.indexOf(":");
+      if (separator <= 0) continue;
+      const key = line.slice(0, separator).trim();
+      if (["BeatmapID", "BeatmapSetID", "Title", "Artist", "Version"].includes(key)) {
+        metadata[key] = line.slice(separator + 1).trim();
+      }
+    }
+    return metadata;
+  }
+
+  function downloadUrl(beatmapsetId) {
+    return new URL(`/download/${encodeURIComponent(beatmapsetId)}`, WORKER_BASE);
+  }
+
+  async function downloadAndConvert(chosen, button) {
+    if (downloadBusy) return;
+    if (!WORKER_BASE) {
+      setMessage("Falta configurar la URL del Cloudflare Worker.");
+      return;
+    }
+    if (!chosen || !Number.isSafeInteger(Number(chosen.beatmapsetId)) ||
+        !Number.isSafeInteger(Number(chosen.beatmapId))) {
+      setMessage("No hay una dificultad válida seleccionada.");
+      return;
+    }
+
+    // Estas funciones pertenecen al código original de osu!CE. Si no existen,
+    // no intentamos simular la conversión ni modificamos la biblioteca.
+    if (typeof importOsz !== "function" || typeof assignNames !== "function" ||
+        typeof all !== "function" || typeof render !== "function" ||
+        typeof download8xv !== "function") {
+      setMessage("No se detectó el importador/conversor original de osu!CE. No se modificó la biblioteca.");
+      return;
+    }
+
+    downloadBusy = true;
+    const previousText = button.textContent;
+    button.disabled = true;
+    button.textContent = "Descargando mapa…";
+    setMessage(`Descargando el conjunto ${chosen.beatmapsetId} sin vídeo…`);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 120000);
+    try {
+      if (typeof booted !== "undefined") await booted;
+
+      const response = await fetch(downloadUrl(chosen.beatmapsetId), {
+        method: "GET",
+        headers: { Accept: "application/x-osu-beatmap-archive, application/octet-stream" },
+        cache: "no-store",
+        signal: controller.signal
+      });
+
+      if (!response.ok) {
+        const detail = await response.json().catch(() => null);
+        const reason = detail && (detail.error || detail.message);
+        throw new Error(reason || `El servidor de descarga respondió HTTP ${response.status}.`);
+      }
+
+      button.textContent = "Preparando conversión…";
+      const archive = await response.blob();
+      if (archive.size < 22) throw new Error("El servidor devolvió un archivo vacío o incompleto.");
+
+      const signature = new Uint8Array(await archive.slice(0, 4).arrayBuffer());
+      if (signature[0] !== 0x50 || signature[1] !== 0x4b) {
+        throw new Error("La respuesta no parece ser un archivo ZIP/OSZ válido.");
+      }
+
+      const file = new File([archive], `osu-${chosen.beatmapsetId}.osz`, {
+        type: "application/octet-stream",
+        lastModified: Date.now()
+      });
+
+      setMessage("Mapa recibido en memoria. Importando sus dificultades y audio en la biblioteca…");
+      const importResult = await importOsz(file);
+      await assignNames();
+      await render();
+
+      const maps = await all("maps");
+      let record = null;
+      for (const candidate of maps) {
+        if (!candidate || !candidate.osu) continue;
+        const metadata = readOsuMetadata(candidate.osu);
+        if (Number(metadata.BeatmapID) === Number(chosen.beatmapId) &&
+            Number(metadata.BeatmapSetID) === Number(chosen.beatmapsetId)) {
+          record = candidate;
+          break;
+        }
+      }
+
+      // Compatibilidad con archivos .osu antiguos que no incluyan ambos IDs:
+      // solo usamos esta coincidencia si es única dentro del set.
+      if (!record) {
+        const candidates = maps.filter(candidate => {
+          if (!candidate || !candidate.osu) return false;
+          const metadata = readOsuMetadata(candidate.osu);
+          return Number(metadata.BeatmapSetID) === Number(chosen.beatmapsetId) &&
+            metadata.Version === chosen.version &&
+            metadata.Title === chosen.title &&
+            metadata.Artist === chosen.artist;
+        });
+        if (candidates.length === 1) record = candidates[0];
+      }
+
+      if (!record) {
+        setMessage(`El mapa se importó a Biblioteca (${importResult}), pero no pude identificar con seguridad la dificultad ${chosen.version}. No generé un .8xv incorrecto.`);
+        return;
+      }
+      if (Number(record.mode || 0) !== 0) {
+        setMessage("La dificultad descargada no es osu!standard. Se importó a Biblioteca, pero no se convirtió.");
+        return;
+      }
+      if (!record.appvar) {
+        setMessage("El mapa se importó, pero su nombre de AppVar está en conflicto con otro mapa. Revisa Biblioteca antes de convertir.");
+        return;
+      }
+
+      // Validar que el conversor pueda leer la dificultad antes de iniciar
+      // la descarga de salida. No se cambia ninguna función del conversor.
+      // Preflight completo: build() valida límites y estructura sin modificar
+      // el conversor. download8xv() conserva el flujo original de descarga.
+      if (typeof converted !== "function" || typeof build !== "function") {
+        throw new Error("No se encontraron las funciones originales de conversión.");
+      }
+      const parsed = converted(record);
+      if (!parsed || !Array.isArray(parsed.objs) || parsed.objs.length === 0) {
+        throw new Error("El conversor no pudo leer objetos de esta dificultad.");
+      }
+      const previewBytes = build(parsed, record.appvar);
+      if (!(previewBytes instanceof Uint8Array) || previewBytes.length < 100) {
+        throw new Error("El conversor no generó un archivo .8xv válido.");
+      }
+
+      download8xv(record);
+      setMessage(`¡Listo! ${chosen.artist} – ${chosen.title} [${chosen.version}] se importó y se envió a conversión. Se está descargando ${record.appvar}.8xv.`);
+      button.textContent = "Convertido";
+    } catch (error) {
+      if (error && error.name === "AbortError") {
+        setMessage("La descarga tardó demasiado y se canceló. Puedes intentarlo otra vez.");
+      } else {
+        setMessage(`No se pudo descargar o convertir: ${error && error.message ? error.message : String(error)}`);
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      downloadBusy = false;
+      if (button.isConnected && button.textContent !== "Convertido") {
+        button.disabled = false;
+        button.textContent = previousText;
+      }
+    }
+  }
+
   async function search({ append = false } = {}) {
     const query = queryInput.value.trim();
     if (!query) {
@@ -145,7 +320,7 @@
       selectedId = null;
       window.OSUCE_SELECTED_BEATMAP = null;
       selectedBox.hidden = true;
-      selectedBox.textContent = "";
+      selectedBox.replaceChildren();
       results.replaceChildren();
     }
 
