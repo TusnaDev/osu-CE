@@ -23,8 +23,5 @@
   #osuSearchPanel #osuSearchQuery{min-width:100%}
 }
 
-#osuSearchPanel .osuce-search-selected{display:flex;flex-direction:column;align-items:flex-start;gap:9px}
-#osuSearchPanel .osuce-search-selected-label{overflow-wrap:anywhere}
-#osuSearchPanel .osuce-download-button{background:var(--pink);border-color:var(--pink);color:#fff;font-weight:700}
-#osuSearchPanel .osuce-download-button:hover{background:var(--pink-hover);border-color:var(--pink-hover)}
-#osuSearchPanel .osuce-download-button:disabled{opacity:.65;cursor:wait}
+#osuSearchPanel .osuce-search-selected{display:block;line-height:1.55;overflow-wrap:anywhere}
+#osuSearchPanel .osuce-search-diff button:disabled{opacity:.65;cursor:wait}

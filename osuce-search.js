@@ -1,4 +1,4 @@
-/* osu!CE — búsqueda sencilla de beatmaps. No importa ni modifica mapas. */
+/* osu!CE — búsqueda y descarga automática de beatmaps. */
 (() => {
   "use strict";
 
@@ -51,6 +51,11 @@
   }
 
   function selectDifficulty(set, beatmap, button) {
+    if (downloadBusy) {
+      setMessage("Ya hay una descarga en curso. Espera a que termine.");
+      return;
+    }
+
     const chosen = {
       beatmapsetId: Number(set.id),
       beatmapId: Number(beatmap.id),
@@ -66,23 +71,18 @@
     selectedId = chosen.beatmapId;
     window.OSUCE_SELECTED_BEATMAP = chosen;
     selectedBox.hidden = false;
-    selectedBox.replaceChildren();
-
-    const selectedLabel = element(
-      "div",
-      "osuce-search-selected-label",
-      `Dificultad seleccionada: ${chosen.artist} – ${chosen.title} [${chosen.version}] · ID ${chosen.beatmapId}`
-    );
-    const convertButton = element("button", "osuce-download-button", "Descargar y convertir a .8xv");
-    convertButton.type = "button";
-    convertButton.addEventListener("click", () => downloadAndConvert(chosen, convertButton));
-    selectedBox.append(selectedLabel, convertButton);
+    selectedBox.textContent = `Seleccionaste ${chosen.artist} – ${chosen.title} [${chosen.version}]. Preparando descarga…`;
 
     document.querySelectorAll("#osuSearchResults button[data-beatmap-id]").forEach(buttonNode => {
       const isSelected = Number(buttonNode.dataset.beatmapId) === selectedId;
-      buttonNode.textContent = isSelected ? "Seleccionado" : "Seleccionar";
+      buttonNode.textContent = isSelected ? "Descargando…" : "Seleccionar";
       buttonNode.classList.toggle("on", isSelected);
+      buttonNode.disabled = isSelected;
     });
+
+    // Seleccionar una dificultad inicia automáticamente descarga, importación
+    // en IndexedDB y conversión. No hay un segundo botón que pulsar.
+    void downloadAndConvert(chosen, button);
   }
 
   function renderSet(set) {
@@ -209,7 +209,8 @@
         throw new Error(reason || `El servidor de descarga respondió HTTP ${response.status}.`);
       }
 
-      button.textContent = "Preparando conversión…";
+      button.textContent = "Importando…";
+      selectedBox.textContent = `Descarga recibida para ${chosen.title} [${chosen.version}]. Importando el mapa en la Biblioteca…`;
       const archive = await response.blob();
       if (archive.size < 22) throw new Error("El servidor devolvió un archivo vacío o incompleto.");
 
@@ -223,7 +224,8 @@
         lastModified: Date.now()
       });
 
-      setMessage("Mapa recibido en memoria. Importando sus dificultades y audio en la biblioteca…");
+      setMessage("Mapa recibido en memoria. Importando sus dificultades y audio en la Biblioteca…");
+      selectedBox.textContent = `Importando ${chosen.title} [${chosen.version}] y su audio en la Biblioteca…`;
       const importResult = await importOsz(file);
       await assignNames();
       await render();
@@ -285,7 +287,12 @@
 
       download8xv(record);
       setMessage(`¡Listo! ${chosen.artist} – ${chosen.title} [${chosen.version}] se importó y se envió a conversión. Se está descargando ${record.appvar}.8xv.`);
-      button.textContent = "Convertido";
+      button.textContent = "Añadido";
+      button.disabled = true;
+      selectedBox.textContent = `${chosen.artist} – ${chosen.title} [${chosen.version}] se convirtió correctamente y ya está en la Biblioteca.`;
+      // Abrir Biblioteca para que el usuario vea inmediatamente el mapa importado.
+      if (typeof tab === "function") tab("lib");
+      if (typeof say === "function") say(`${chosen.title} [${chosen.version}] añadido a Biblioteca. Se generó ${record.appvar}.8xv.`);
     } catch (error) {
       if (error && error.name === "AbortError") {
         setMessage("La descarga tardó demasiado y se canceló. Puedes intentarlo otra vez.");
@@ -295,9 +302,17 @@
     } finally {
       clearTimeout(timeoutId);
       downloadBusy = false;
-      if (button.isConnected && button.textContent !== "Convertido") {
+      if (button.isConnected && button.textContent !== "Añadido") {
         button.disabled = false;
         button.textContent = previousText;
+      }
+      if (button.textContent !== "Añadido") {
+        document.querySelectorAll("#osuSearchResults button[data-beatmap-id]").forEach(buttonNode => {
+          buttonNode.disabled = false;
+          if (Number(buttonNode.dataset.beatmapId) === selectedId) {
+            buttonNode.textContent = "Reintentar";
+          }
+        });
       }
     }
   }
