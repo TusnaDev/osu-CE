@@ -426,7 +426,7 @@ class UsbTransport{
   async loop(){let buf="";const d=new TextDecoder();
     try{while(!this.closed){const r=await this.dev.transferIn(1,64);if(r.status!=="ok")throw Error(r.status);
       buf+=d.decode(r.data,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{if(x.endsWith(";"))this.cb(x.slice(0,-1),this)})}}
-    catch(e){if(!this.closed){this.closed=true;log("Error USB: "+e.message);await this.dev.close().catch(()=>{});if(tr===this){lost("Conexión perdida");say(`Error de comunicación (${e.name}): ${e.message}`)}}}}
+    catch(e){if(!this.closed){this.closed=true;log("Error USB: "+e.message);await this.dev.close().catch(()=>{});if(tr===this){lost("Conexión perdida");say(`Error de comunicación (${e.name}): ${e.message}. Deja OSU!CE en el menú, desconecta el cable, vuelve a conectarlo y mira el texto USB de arriba a la derecha en la calculadora`)}}}}
   async send(t){await this.dev.transferOut(2,new TextEncoder().encode(t+"\n"))}
   async disconnect(){if(this.closed)return;this.closed=true;await this.dev.close()}
   onMessage(f){this.cb=f}}
