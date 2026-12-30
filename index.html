@@ -215,6 +215,7 @@ pre{
 #offset{width:96px}
 #ondisc{min-width:150px}
 </style>
+  <link rel="stylesheet" href="./osuce-search.css">
 </head>
 <body>
 <header>
@@ -222,6 +223,7 @@ pre{
     <h1><span class="mark">OSU!</span><span class="ce">CE</span></h1>
     <nav class="row">
       <button data-t="lib" class="on">Biblioteca</button>
+      <button data-t="search">Buscar mapas</button>
       <button data-t="play">Reproductor</button>
       <button data-t="calc">Calculadora</button>
       <button data-t="cfg">Ajustes</button>
@@ -237,6 +239,23 @@ pre{
     <div class="row"><label>Importar o soltar .osz, .osu o .8xv <input type="file" id="files" multiple accept=".osz,.osu,.8xv"></label></div>
     <div class="row"><input id="q" placeholder="Título, artista o dificultad"><button id="clean">Limpiar audios sin uso</button></div>
     <ul id="list"></ul>
+  </section>
+
+  
+  <section id="search">
+    <div id="osuSearchPanel">
+      <h2>Buscar mapas de osu!</h2>
+      <div class="osuce-search-controls">
+        <input id="osuSearchQuery" type="search" maxlength="160"
+               placeholder="Canción, artista o mapper" autocomplete="off">
+        <button id="osuSearchButton" type="button">Buscar</button>
+      </div>
+      <p class="m">Resultados del catálogo oficial de osu!. Se muestran dificultades osu!standard compatibles con el conversor.</p>
+      <p id="osuSearchMessage" class="m" role="status" aria-live="polite"></p>
+      <div id="osuSearchSelected" class="osuce-search-selected" hidden></div>
+      <ul id="osuSearchResults"></ul>
+      <div class="osuce-search-more"><button id="osuSearchMore" type="button" hidden>Cargar más</button></div>
+    </div>
   </section>
 
   <section id="play">
@@ -773,5 +792,7 @@ navigator.usb?.getDevices?.().then(l=>l.forEach(auto));
 const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
   cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
 </script>
+  <script src="./osuce-search-config.js"></script>
+  <script src="./osuce-search.js"></script>
 </body>
 </html>
