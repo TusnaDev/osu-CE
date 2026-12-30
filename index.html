@@ -416,37 +416,31 @@ au.ontimeupdate=()=>{$("seek").value=au.currentTime;$("time").textContent=clock(
 
 /* TransportInterface: connect, disconnect, send, onMessage */
 class SimTransport{async connect(){}async disconnect(){}send(t){log("PC → "+t)}onMessage(f){this.cb=f}}
-class SerialTransport{
-  constructor(port){this.port=port;this.out=Promise.resolve()}
-  async connect(){if(!navigator.serial)throw Error("Este navegador no tiene Web Serial (usa Edge o Chrome)");
-    if(!this.port)this.port=await pickPort();
-    try{await this.port.open({baudRate:9600})}catch(e){throw Error(`Error al abrir el puerto (${e.name}): ${e.message}. Cierra otros programas o pestañas que lo usen`)}this.closed=false;this.done=this.loop()}
+class UsbTransport{
+  constructor(dev){this.dev=dev}
+  async connect(){const step=async(name,f)=>{try{await f()}catch(e){throw Error(`${name} (${e.name}): ${e.message}. En Windows la calculadora necesita el controlador WinUSB; cierra TI Connect CE y otras pestañas`)}};
+    await step("No se pudo abrir la calculadora",()=>this.dev.open());
+    await step("No se pudo configurar",async()=>{if(!this.dev.configuration)await this.dev.selectConfiguration(1)});
+    await step("No se pudo acceder a la interfaz",()=>this.dev.claimInterface(0));
+    this.closed=false;this.loop()}
   async loop(){let buf="";const d=new TextDecoder();
-    try{this.reader=this.port.readable.getReader();
-      while(!this.closed){const{value,done}=await this.reader.read();if(done)break;
-        buf+=d.decode(value,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{x=x.trim();if(x.endsWith(";"))this.cb(x.slice(0,-1),this)})}}
-    catch(e){log("Error USB: "+e.message);say(`Error de comunicación (${e.name}): ${e.message}`)}
-    finally{this.reader?.releaseLock()}
-    if(!this.closed){this.closed=true;await this.port.close().catch(()=>{});if(tr===this)lost("Conexión perdida")}}
-  send(t){const next=this.out.then(async()=>{const w=this.port.writable.getWriter();try{await w.write(new TextEncoder().encode(t+"\n"))}finally{w.releaseLock()}});
-    this.out=next.catch(()=>{});return next}
-  async disconnect(){if(this.closed)return;this.closed=true;await this.reader?.cancel().catch(()=>{});await this.done;await this.port.close()}
+    try{while(!this.closed){const r=await this.dev.transferIn(1,64);if(r.status!=="ok")throw Error(r.status);
+      buf+=d.decode(r.data,{stream:true});const l=buf.split("\n");buf=l.pop().slice(-128);l.forEach(x=>{if(x.endsWith(";"))this.cb(x.slice(0,-1),this)})}}
+    catch(e){if(!this.closed){this.closed=true;log("Error USB: "+e.message);await this.dev.close().catch(()=>{});if(tr===this){lost("Conexión perdida");say(`Error de comunicación (${e.name}): ${e.message}`)}}}}
+  async send(t){await this.dev.transferOut(2,new TextEncoder().encode(t+"\n"))}
+  async disconnect(){if(this.closed)return;this.closed=true;await this.dev.close()}
   onMessage(f){this.cb=f}}
 
 /* Diagnóstico temporal: cada fallo con su propio mensaje */
-function noSerial(){return !navigator.serial?(globalThis.isSecureContext===false?"navigator.serial no disponible: abre la página desde https, localhost o como archivo local":"navigator.serial no disponible en este navegador (o está desactivado)"):""}
-function pickError(e){return e.name==="NotFoundError"?"No se eligió ningún puerto: cancelaste el selector o la lista estaba vacía (el navegador no distingue ambos casos). Si estaba vacía, el sistema no ofrece ningún puerto serie: pulsa Diagnóstico USB"
-  :e.name==="SecurityError"?"El navegador bloqueó el acceso a puertos serie: "+e.message:`Error del selector (${e.name}): ${e.message}`}
-async function pickPort(){const why=noSerial();if(why)throw Error(why);
-  try{return await navigator.serial.requestPort()}catch(e){throw Error(pickError(e))}}
+const noUsb=()=>navigator.usb?"":"WebUSB no disponible: usa Edge, Chrome u Opera de escritorio";
+const pickError=e=>e.name==="NotFoundError"?"No se eligió la calculadora: cancelaste el selector o no aparecía en la lista":`Error del selector (${e.name}): ${e.message}`;
 const hex=n=>n===undefined?"????":n.toString(16).padStart(4,"0").toUpperCase();
-const portId=p=>{const i=p.getInfo?.()||{};return hex(i.usbVendorId)+":"+hex(i.usbProductId)};
+const usbId=d=>hex(d.vendorId)+":"+hex(d.productId);
 async function diagnose(){
   if(!navigator.usb)return say("WebUSB no disponible: mira el Id. de hardware en el Administrador de dispositivos");
   try{const d=await navigator.usb.requestDevice({filters:[]});
     const itf=(d.configurations||[]).flatMap(c=>c.interfaces.flatMap(i=>i.alternates.map(a=>`  config ${c.configurationValue} interfaz ${i.interfaceNumber}: clase ${a.interfaceClass}/${a.interfaceSubclass}/${a.interfaceProtocol}, endpoints ${a.endpoints.map(e=>e.direction+e.endpointNumber+" "+e.type).join(", ")}`)));
-    const cdc=(d.configurations||[]).some(c=>c.interfaces.some(i=>i.alternates.some(a=>a.interfaceClass===2&&a.interfaceSubclass===2)));
-    const text=[`USB ${hex(d.vendorId)}:${hex(d.productId)} "${d.productName||"sin nombre"}" versión ${d.deviceVersionMajor}.${d.deviceVersionMinor}.${d.deviceVersionSubminor}`,`clase de dispositivo ${d.deviceClass}/${d.deviceSubclass}/${d.deviceProtocol}`,...itf,cdc?"Tiene interfaz CDC ACM: si no sale como puerto, revisa el controlador en Windows":"NO tiene interfaz CDC ACM: esto no es un puerto serie"].join("\n");
+    const text=[`USB ${hex(d.vendorId)}:${hex(d.productId)} "${d.productName||"sin nombre"}" versión ${d.deviceVersionMajor}.${d.deviceVersionMinor}.${d.deviceVersionSubminor}`,`clase de dispositivo ${d.deviceClass}/${d.deviceSubclass}/${d.deviceProtocol}`,...itf].join("\n");
     log(text);say(text.replace(/\n/g," | "))}
   catch(e){say(e.name==="NotFoundError"?"Diagnóstico: cancelado, o no hay ningún dispositivo USB que mostrar (revisa cable y que osu!CE esté abierto)":`Diagnóstico (${e.name}): ${e.message}`)}}
 
@@ -466,7 +460,7 @@ function lost(why){status(why);tr=null;calcMap="";want="";greeted=false;if(cfg.o
 /* Se descartan las líneas de un transporte que ya no es el actual */
 const receive=(line,from)=>queue=queue.then(()=>{if(from&&from!==tr)return;return handle(line.trim(),from)}).catch(e=>log("Error: "+e.message));
 async function handle(line,from){
-  log("Calc → "+line);if(from instanceof SerialTransport&&!greeted&&line!=="HELLO "+token)return;if(line.split(" ")[0]==="HELLO"){heard++;greeted=true}const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
+  log("Calc → "+line);if(from instanceof UsbTransport&&!greeted&&line!=="HELLO "+token)return;if(line.split(" ")[0]==="HELLO"){heard++;greeted=true}const[c,arg,...rest]=line.split(/\s+/),t=+arg+cfg.offset,hasT=arg!==undefined&&isFinite(t);
   const seek=()=>{au.currentTime=Math.min(Math.max(t,0)/1000,au.duration||0)};
   if(rest.length)return log("Mensaje inválido");
   if(c==="HELLO"){status("Calculadora conectada");calcMap="";stop();send("READY");if(want)send("SELECT "+want+";")}
@@ -488,11 +482,11 @@ async function handle(line,from){
   else{const d=au.currentTime*1000-t,k=correction(d);
     au.playbackRate=k.rate;if(k.seek&&Date.now()-lastSeek>1000){seek();lastSeek=Date.now()}
     $("sync").textContent=`Desfase: ${Math.round(d)} ms`;log(`desfase ${Math.round(d)} ms`)}}
-async function connect(t){try{const old=tr;tr=null;greeted=false;calcMap="";await old?.disconnect();t.onMessage(receive);await t.connect();tr=t;status(t instanceof SimTransport?"Simulador activo":"Puerto "+portId(t.port)+" abierto, esperando a OSU!CE");if(t instanceof SerialTransport&&portId(t.port)!=="16C0:05E1")say("Aviso: el puerto elegido es "+portId(t.port)+", no el esperado 16C0:05E1. Se prueba igualmente");if(t instanceof SerialTransport)hello(t)}catch(e){status("Sin conexión");say(e.message)}}
+async function connect(t){try{const old=tr;tr=null;greeted=false;calcMap="";await old?.disconnect();t.onMessage(receive);await t.connect();tr=t;status(t instanceof SimTransport?"Simulador activo":"Calculadora "+usbId(t.dev)+" abierta, esperando a OSU!CE");if(t instanceof UsbTransport)hello(t)}catch(e){status("Sin conexión");say(e.message)}}
 
 /* Pide HELLO; si nadie contesta, suelta el USB y explica qué se ha visto */
 function hello(t){const before=heard;token=String(Date.now()%1000000);t.send("?"+token+";").catch(e=>log("Error al enviar: "+e.message));
-  setTimeout(async()=>{if(tr!==t||heard!==before)return;const keep=want;lost("Sin conexión");want=keep;await t.disconnect().catch(()=>{});say("Error de comunicación: el puerto "+portId(t.port)+" se abrió, pero no llegó HELLO en 4 s. Puede ser otro puerto, un programa antiguo en la calculadora o un fallo del enlace")},4000)}
+  setTimeout(async()=>{if(tr!==t||heard!==before)return;const keep=want;lost("Sin conexión");want=keep;await t.disconnect().catch(()=>{});say("Error de comunicación: la calculadora se abrió, pero OSU!CE no contestó en 4 s. Abre OSU!CE y después desconecta y conecta el cable")},4000)}
 
 /* UIController */
 let cfg={offset:0,ondisc:"stop",vol:.8};
@@ -521,12 +515,12 @@ $("q").oninput=render;$("clean").onclick=async()=>{await cleanAudio();say("Audio
 $("bplay").onclick=()=>{au.currentTime=0;play()};$("bpause").onclick=()=>au.pause();$("bres").onclick=play;$("bstop").onclick=stop;
 $("seek").oninput=e=>au.currentTime=+e.target.value;
 for(const[id,k]of[["vol","vol"],["offset","offset"],["ondisc","ondisc"]])$(id).oninput=e=>{cfg[k]=k==="ondisc"?e.target.value:+e.target.value;au.volume=cfg.vol;put("cfg",{id:1,...cfg})};
-$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>{const why=noSerial();if(why)return say(why);
-  navigator.serial.requestPort().then(p=>connect(new SerialTransport(p)),e=>say(pickError(e)))};
+$("sim").onclick=()=>connect(new SimTransport);$("usb").onclick=()=>{const why=noUsb();if(why)return say(why);
+  navigator.usb.requestDevice({filters:[{vendorId:0x0451,productId:0xE008}]}).then(d=>connect(new UsbTransport(d)),e=>say(pickError(e)))};
 $("diag").onclick=diagnose;
 $("disc").onclick=()=>(async()=>{const old=tr;lost("Sin conexión");await old?.disconnect()})().catch(e=>say(e.message));$("send").onclick=()=>receive($("cmd").value);
 /* Reconexión automática a una calculadora ya autorizada */
-navigator.serial?.addEventListener("connect",e=>{const p=e.target;if(!tr&&p.getInfo().usbVendorId===0x16C0&&p.getInfo().usbProductId===0x05E1)connect(new SerialTransport(p))});
+navigator.usb?.addEventListener("connect",e=>{if(!tr&&e.device.vendorId===0x0451&&e.device.productId===0xE008)connect(new UsbTransport(e.device))});
 const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
   cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
 </script></body></html>
