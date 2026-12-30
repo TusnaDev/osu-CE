@@ -1,30 +1,262 @@
 <!DOCTYPE html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OSU!CE Conversor y música</title>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OSU!CE Conversor y música</title>
 <style>
-body{margin:0;background:#12121c;color:#f4f2f8;font:15px/1.45 "Segoe UI",sans-serif}
-header,main{max-width:860px;margin:auto;padding:12px 16px}header{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-h1{font-size:20px;margin:0;flex:1}h2{font-size:16px;color:#d985ae}
-button,input,select{font:inherit;color:inherit;background:#25233a;border:1px solid #4a4468;border-radius:6px;padding:6px 10px}
-button{cursor:pointer}button.on{background:#7d4f8f}section{display:none}section.on{display:block}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}.m{color:#a7a3b8;font-size:13px}
-li{list-style:none;border-bottom:1px solid #2c2a40;padding:8px 0}ul{padding:0}
-#seek{width:100%}pre{background:#0c0c14;padding:8px;max-height:200px;overflow:auto;white-space:pre-wrap}
-</style></head><body>
-<header><h1>OSU!CE</h1><button id="unlock">Activar audio</button><span id="conn" class="m">Sin conexión</span>
-<nav class="row"><button data-t="lib" class="on">Biblioteca</button><button data-t="play">Reproductor</button><button data-t="calc">Calculadora</button><button data-t="cfg">Ajustes</button></nav></header>
+:root{
+  --bg:#1b161f;
+  --panel:#2b2730;
+  --panel-dark:#231f27;
+  --btn:#3a3540;
+  --btn-hover:#474150;
+  --btn-active:#544d5e;
+  --border:#3d3846;
+  --pink:#ff66aa;
+  --pink-hover:#ff85bb;
+  --pink-active:#e94a97;
+  --text:#ffffff;
+  --muted:#b9b4c4;
+  --dim:#807a8e;
+  --radius:12px;
+  --radius-sm:6px;
+  --t:.15s ease;
+}
+*{box-sizing:border-box}
+html,body{background:var(--bg)}
+body{
+  margin:0;color:var(--text);
+  font:15px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#3d3846;border-radius:5px}
+::-webkit-scrollbar-thumb:hover{background:#4d4758}
+
+/* Cabecera estilo osu.ppy.sh */
+header{
+  background:linear-gradient(180deg,#5a2442 0%,#3a2740 55%,#2b2730 100%);
+  border-bottom:1px solid #00000040;
+}
+.hdr{
+  max-width:1000px;margin:0 auto;padding:0 20px;
+  display:flex;flex-wrap:wrap;align-items:center;column-gap:8px;row-gap:0;
+  min-height:64px;
+}
+h1{
+  margin:0 10px 0 0;display:flex;align-items:center;gap:8px;
+  font-weight:700;color:#fff;white-space:nowrap;
+}
+h1 .mark{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:42px;height:42px;border-radius:50%;
+  background:var(--pink);color:#fff;
+  font-size:11px;font-weight:800;letter-spacing:.2px;
+  box-shadow:0 2px 8px rgba(0,0,0,.35);
+}
+h1 .ce{font-size:18px;font-weight:800;letter-spacing:.5px}
+
+nav.row{
+  align-self:stretch;display:flex;align-items:stretch;flex-wrap:wrap;gap:0;
+  margin:0;
+}
+nav button{
+  display:flex;align-items:center;
+  background:transparent;border:0;border-radius:0;
+  border-bottom:3px solid transparent;
+  padding:0 14px;min-height:56px;
+  color:var(--muted);font-weight:600;font-size:14px;
+  transition:color var(--t),border-color var(--t),background var(--t);
+}
+nav button:hover{color:#fff;background:rgba(255,255,255,.05);border-color:transparent}
+nav button:active{color:#fff;background:rgba(255,255,255,.09)}
+nav button.on{
+  color:#fff;
+  background:rgba(255,255,255,.06);
+  border-bottom-color:var(--pink);
+}
+
+#unlock{margin-left:auto;padding:9px 18px;font-size:13px}
+#conn{
+  background:rgba(0,0,0,.35);
+  border:1px solid rgba(255,255,255,.14);
+  padding:6px 12px;border-radius:999px;
+  font-size:12px;color:var(--muted);white-space:nowrap;
+}
+
+/* Contenido */
+main{max-width:1000px;margin:0 auto;padding:24px 20px 64px}
+#msg{
+  margin:0 0 14px;padding:11px 16px;
+  background:var(--panel);
+  border-left:3px solid var(--pink);
+  border-radius:8px;
+  font-size:13.5px;color:var(--muted);
+}
+#msg:empty{display:none}
+
+h2{font-size:16px;font-weight:700;margin:0 0 14px;color:#fff}
+
+section{display:none}
+section.on{
+  display:block;
+  background:var(--panel);
+  border-radius:var(--radius);
+  padding:22px;
+  box-shadow:0 1px 3px rgba(0,0,0,.35);
+}
+
+.row{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin:10px 0}
+section > .row:first-child{margin-top:0}
+
+label{display:inline-flex;flex-wrap:wrap;align-items:center;gap:8px;color:var(--muted);font-size:13.5px;font-weight:500}
+
+button,input,select{
+  font:inherit;color:var(--text);
+  border-radius:var(--radius-sm);
+  transition:background var(--t),border-color var(--t),color var(--t);
+}
+button{
+  cursor:pointer;font-weight:600;font-size:13px;
+  background:var(--btn);border:1px solid var(--btn);
+  padding:8px 14px;
+}
+button:hover{background:var(--btn-hover);border-color:var(--btn-hover)}
+button:active{background:var(--btn-active);border-color:var(--btn-active)}
+button:focus-visible,input:focus-visible,select:focus-visible{
+  outline:2px solid var(--pink);outline-offset:1px;
+}
+button.on{background:var(--pink);border-color:var(--pink);color:#fff}
+
+input,select{
+  background:var(--panel-dark);
+  border:1px solid var(--border);
+  padding:8px 12px;font-size:14px;font-weight:400;
+}
+input::placeholder{color:var(--dim)}
+input:focus,select:focus{border-color:var(--pink);outline:none}
+
+input[type=range]{
+  accent-color:var(--pink);
+  background:transparent;border:none;padding:0;cursor:pointer;
+}
+input[type=range]:focus{outline:none}
+input[type=range]:focus-visible{outline:2px solid var(--pink);outline-offset:2px}
+
+input[type=file]{font-size:13px;color:var(--muted);padding:6px 10px}
+input[type=file]::file-selector-button{
+  font:inherit;font-weight:700;font-size:12.5px;
+  background:var(--pink);color:#fff;border:0;border-radius:5px;
+  padding:6px 12px;margin-right:10px;cursor:pointer;
+  transition:background var(--t);
+}
+input[type=file]::file-selector-button:hover{background:var(--pink-hover)}
+
+.m{color:var(--muted);font-size:12.5px}
+
+/* Botones primarios */
+#unlock,#bplay,#usb{background:var(--pink);border-color:var(--pink);color:#fff;font-weight:700}
+#unlock:hover,#bplay:hover,#usb:hover{background:var(--pink-hover);border-color:var(--pink-hover)}
+#unlock:active,#bplay:active,#usb:active{background:var(--pink-active);border-color:var(--pink-active)}
+
+/* Lista de beatmaps */
+ul{padding:0;margin:0}
+li{
+  list-style:none;
+  background:var(--panel-dark);
+  border-radius:8px;
+  padding:12px 16px;
+  margin:8px 0;
+  transition:background var(--t);
+}
+li:hover{background:#2a2531}
+li b{font-weight:700;font-size:14.5px}
+li button{margin:10px 6px 0 0;padding:6px 12px;font-size:12.5px}
+
+/* Reproductor */
+#now{
+  margin:0 0 14px;padding:14px 16px;
+  background:var(--panel-dark);
+  border-radius:8px;
+  font-size:15px;font-weight:700;color:#fff;
+}
+#seek{width:100%;margin:2px 0 8px}
+#time{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums;min-width:92px}
+#vol{width:120px}
+
+/* Calculadora */
+.disclaimer{
+  margin:0 0 16px;padding:12px 16px;
+  background:rgba(255,102,170,.12);
+  border:1px solid rgba(255,102,170,.35);
+  border-left:4px solid var(--pink);
+  border-radius:8px;
+  color:#ffb6d4;
+  font-size:12.5px;font-weight:700;letter-spacing:.4px;
+}
+#cmd{flex:1;min-width:180px}
+#sync{margin:12px 0 0}
+pre{
+  margin:12px 0 0;
+  background:var(--panel-dark);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:12px;
+  max-height:220px;overflow:auto;white-space:pre-wrap;
+  font:12px/1.6 "Consolas","SF Mono",Menlo,"Courier New",monospace;
+  color:var(--muted);
+}
+
+/* Ajustes y biblioteca */
+#q{flex:1;min-width:200px}
+#list{color:var(--muted)}
+#offset{width:96px}
+#ondisc{min-width:150px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hdr">
+    <h1><span class="mark">OSU!</span><span class="ce">CE</span></h1>
+    <nav class="row">
+      <button data-t="lib" class="on">Biblioteca</button>
+      <button data-t="play">Reproductor</button>
+      <button data-t="calc">Calculadora</button>
+      <button data-t="cfg">Ajustes</button>
+    </nav>
+    <button id="unlock">Activar audio</button>
+    <span id="conn" class="m">Sin conexión</span>
+  </div>
+</header>
 <main>
-<p id="msg" role="status"></p>
-<section id="lib" class="on">
-<div class="row"><label>Importar o soltar .osz, .osu o .8xv <input type="file" id="files" multiple accept=".osz,.osu,.8xv"></label></div>
-<div class="row"><input id="q" placeholder="Título, artista o dificultad"><button id="clean">Limpiar audios sin uso</button></div>
-<ul id="list"></ul></section>
-<section id="play"><h2 id="now">Ninguna canción</h2><input type="range" id="seek" min="0" value="0" step="0.01" aria-label="Posición">
-<div class="row"><span id="time">0:00 / 0:00</span><button id="bplay">Reproducir</button><button id="bpause">Pausar</button><button id="bres">Continuar</button><button id="bstop">Detener</button><label>Volumen <input type="range" id="vol" min="0" max="1" step="0.05"></label></div></section>
-<section id="calc"><div class="row"><button id="sim">Usar simulador</button><button id="usb">Conectar calculadora (sin probar en hardware)</button> <button id="resync">Resincronizar</button> <button id="diag">Diagnóstico USB (temporal)</button><button id="disc">Desconectar</button></div>
-<div class="row"><input id="cmd" placeholder="MAP_SELECTED NOMBRE"><button id="send">Simular mensaje</button></div>
-<p id="sync" class="m">Desfase: sin datos</p><pre id="log"></pre></section>
-<section id="cfg"><div class="row"><label>Offset de audio (ms) <input type="number" id="offset" step="5"></label></div>
-<div class="row"><label>Al desconectar <select id="ondisc"><option value="stop">Detener música</option><option value="keep">Dejar sonar</option></select></label></div></section>
+  <p id="msg" role="status"></p>
+
+  <section id="lib" class="on">
+    <div class="row"><label>Importar o soltar .osz, .osu o .8xv <input type="file" id="files" multiple accept=".osz,.osu,.8xv"></label></div>
+    <div class="row"><input id="q" placeholder="Título, artista o dificultad"><button id="clean">Limpiar audios sin uso</button></div>
+    <ul id="list"></ul>
+  </section>
+
+  <section id="play">
+    <h2 id="now">Ninguna canción</h2>
+    <input type="range" id="seek" min="0" value="0" step="0.01" aria-label="Posición">
+    <div class="row"><span id="time">0:00 / 0:00</span><button id="bplay">Reproducir</button><button id="bpause">Pausar</button><button id="bres">Continuar</button><button id="bstop">Detener</button><label>Volumen <input type="range" id="vol" min="0" max="1" step="0.05"></label></div>
+  </section>
+
+  <section id="calc">
+    <p class="disclaimer">DEBES DE ABRIR OSU!CE ANTES DE CONECTAR EL CABLE</p>
+    <div class="row"><button id="sim">Usar simulador</button><button id="usb">Conectar calculadora (sin probar en hardware)</button> <button id="resync">Resincronizar</button> <button id="diag">Diagnóstico USB (temporal)</button><button id="disc">Desconectar</button></div>
+    <div class="row"><input id="cmd" placeholder="MAP_SELECTED NOMBRE"><button id="send">Simular mensaje</button></div>
+    <p id="sync" class="m">Desfase: sin datos</p>
+    <pre id="log"></pre>
+  </section>
+
+  <section id="cfg">
+    <div class="row"><label>Offset de audio (ms) <input type="number" id="offset" step="5"></label></div>
+    <div class="row"><label>Al desconectar <select id="ondisc"><option value="stop">Detener música</option><option value="keep">Dejar sonar</option></select></label></div>
+  </section>
 </main>
 <script>
 "use strict";
@@ -540,4 +772,6 @@ navigator.usb?.addEventListener("disconnect",e=>{if(known===e.device)known=null;
 navigator.usb?.getDevices?.().then(l=>l.forEach(auto));
 const booted=(async()=>{const r=indexedDB.open("osuce-music",1);r.onupgradeneeded=()=>["maps","audio","cfg"].forEach(s=>r.result.createObjectStore(s,{keyPath:"id"}));db=await req(r);
   cfg={...cfg,...await get("cfg",1)};au.volume=cfg.vol;$("vol").value=cfg.vol;$("offset").value=cfg.offset;$("ondisc").value=cfg.ondisc;await refresh()})().catch(e=>say("No se pudo abrir la biblioteca: "+e.message));
-</script></body></html>
+</script>
+</body>
+</html>
